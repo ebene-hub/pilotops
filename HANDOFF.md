@@ -108,6 +108,10 @@ The project has **95 commits**. Grouped by theme:
 - Android app built, signed, APK produced; release signing config.
 - Controller location shown on the map.
 - Per-player and per-watch-tile **Data saver** (snapshot) toggle; auto-pause when hidden.
+- **Live drone position + telemetry from DJI FlightHub 2** (2026-12-11): drone and
+  controller both on the map; altitude / speed / battery / home distance tiles replace the
+  old hardcoded placeholders (Live stream, Flight Hub, Multi-screen). See §7.7.
+- **CARTO basemaps fixed** (now keyed via `VITE_CARTO_API_KEY`); Voyager is the default.
 
 **Email system**
 - Real mission start/end notices + post-flight summary (Resend, then per-org SMTP).
@@ -178,11 +182,12 @@ Applied in order under `supabase/migrations/`. Highlights:
 | 0039 | **device token → text** — widens `device_activations.device_token` (uuid→text) and recreates `device_status`/`activate_device` with `p_token text`, so the Android companion can bind with its hardware `ANDROID_ID` alongside the web app's UUID (see §7.6) |
 | 0040 | **seed_org_config → service_role** — the gateway calls `seed_org_config` when provisioning orgs/pilots via `/platform/*` |
 | 0041 | **org-scoped member RPCs** — `set_member_admin` / `set_member_roles` restricted to the caller's org (were cross-tenant; roles matched by name across all orgs). Also deletes existing cross-org `member_roles` links |
+| 0042 | **drone telemetry** — `flights.drone_lat/drone_lng/telemetry/telemetry_at`, written by the gateway from DJI FlightHub 2 while a flight is live (see §7.7) |
 
 > **Pending live-DB migrations checklist.** These aren't obvious from the app code
 > (the policies/functions live only in the migration files). On any DB — especially a
 > fresh Supabase project — confirm **0033** (org isolation), **0034** (logbook attach),
-> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping) have been applied.
+> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping), **0042** (drone telemetry) have been applied.
 > `cloud-bootstrap.sql` bundles the base schema; the later migrations (0026+) must be
 > applied after if not included.
 
@@ -404,6 +409,61 @@ that org its first key. Enforcement (web **and** companion) turns on the moment 
 
 ---
 
+## 7.7 Live drone tracking & telemetry (DJI FlightHub 2) + basemaps (0042)
+
+**Two positions per flight**
+- **Controller** — GGIS UAV Companion GPS → `flights.cur_lat/cur_lng` (unchanged).
+- **Drone** — DJI FlightHub 2 device state → `flights.drone_lat/drone_lng`, plus a
+  normalized `flights.telemetry` (jsonb) and `telemetry_at` (migration **0042**).
+
+Maps (Flight Hub, Live stream) show the drone (dot + heading wedge) and the controller
+(hollow square) joined by a dashed line. Telemetry older than 15 s is **stale**: the drone
+stays at its last fix, dimmed, and the tiles show "—" with the reason.
+
+**How data flows (the DJI token never reaches a browser)**
+1. `stream-gateway` polls every `DJI_POLL_MS` (3 s) — **only** flights with `status = live`
+   whose `aircraft.serial` is set.
+2. It maps serial → FlightHub drone **SN** across all projects in the DJI org (or only
+   `DJI_FLIGHTHUB_PROJECT_UUID`, comma-separated, if set), cached ≤ 1 min.
+3. `GET /openapi/v0.1/device/{sn}/state` (headers `X-User-Token`, `X-Project-Uuid`,
+   `X-Request-Id`, `X-Language`). `device_state` is `null` while the drone is offline.
+4. The gateway writes the snapshot to the flight row; browsers get it over the existing
+   `flights` realtime channel (`src/api/live-flights.js` → `useLiveFlights`,
+   `liveTelemetry`, `flightMapItems`).
+
+Normalized fields (`normalizeDjiState`, matched by DJI Cloud API key names, nested-safe):
+`lat lng alt` (elevation above take-off) `height speed vspeed heading battery`
+`flightTimeLeft homeDistance wind gps rtk mode signal`; the raw state is kept under
+`telemetry.raw` when ≤ 8 KB. (0,0) = no fix → position not written.
+
+**Linking an aircraft:** Admin → Aircraft registry → **Serial number = the DJI aircraft
+SN** (auto upper-cased). FlightHub "UAVIS" project drones as of 2026-12-11:
+Matrice 400 `1581F8DBW256R00A2QEJ`, Matrice 4T `1581F7K3C24CQ00A2JNT`,
+Matrice 400-1 `1581F8DBW25A700A30TH`.
+
+**Config**
+- Gateway env (EC2 `deploy/stream-server/.env`, **server-side only**):
+  `DJI_FLIGHTHUB_API_URL=https://es-flight-api-us.djigate.com` (the international
+  FlightHub 2 OpenAPI host — `api.flighthub.dji.com` does not resolve),
+  `DJI_FLIGHTHUB_API_TOKEN` (org-level OpenAPI token from FlightHub 2 → Organization
+  settings), `DJI_FLIGHTHUB_PROJECT_UUID` (blank = all projects). Blank token = poller off.
+  Startup log shows `dji telemetry: polling …`; the first state per drone logs
+  `dji device_state keys` — use it to refine field mapping.
+- **Unverified against a live drone** (all were offline when built): confirm the field
+  names on the first real flight.
+- **Single DJI org for the whole platform** — any tenant whose aircraft serial matches a
+  drone in that org gets its telemetry. If other customers bring their own FlightHub,
+  move the token to per-org settings (like `org_email_settings`).
+
+**Basemaps:** CARTO now requires an API key — keyless requests return an "API KEY
+REQUIRED" tile. `VITE_CARTO_API_KEY` (Vercel env, saved as **Config/public** — it's a
+browser-side tile key; restrict it by referrer in the CARTO dashboard) powers the
+Light / Dark / **Voyager** (default) presets via `basemaps.cartocdn.com/rastertiles/…`.
+Without the key those presets fall back to Esri canvas / OSM tiles. `build-dist.sh`
+bakes it from the local `.env`.
+
+---
+
 ## 8. Operating the system
 
 **Push a frontend change**
@@ -423,6 +483,8 @@ sudo docker compose restart caddy   # only if a Caddyfile changed
 ```
 > SSH port 22 is IP-restricted; your IP rotates, so you may need to re-whitelist it in
 > the EC2 security group each session. See the `stream-server-ops` memory note.
+> Use `ssh -4`: the hostname also resolves to a NAT64 IPv6 address that fails with
+> "Network is unreachable" on some networks.
 > On Windows, OpenSSH refuses `ssh-keypair.pem` if its ACL is too open — use a copy
 > restricted to your user only (`icacls <copy> /inheritance:r /grant:r "<you>:F"`).
 
@@ -444,6 +506,10 @@ The repo is **public**. The following must never be committed and are gitignored
 - `SUPABASE_SERVICE_ROLE_KEY` / `sb_secret_…` — server-side only, on the EC2 `.env`.
 - `SEND_EMAIL_HOOK_SECRET` (`v1,whsec_…`) — on the EC2 `.env`; matches the secret
   generated in Supabase's Send Email Hook config.
+- `DJI_FLIGHTHUB_API_TOKEN` — org-level FlightHub 2 OpenAPI token; on the EC2 `.env` only
+  (never `VITE_`, never in Vercel). Long-lived — rotate in FlightHub 2 if exposed.
+- `VITE_CARTO_API_KEY` is the exception that **is** public by design (tile key, in the
+  bundle); protect it with a referrer restriction in CARTO, not by hiding it.
 - Per-org SMTP/Resend secrets — stored in `org_email_settings` (write-only RPCs).
 
 **Rules:** service_role / `sb_secret_` keys must **never** be a `VITE_` frontend variable
@@ -458,7 +524,9 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 |---|---|
 | Full onboarding flow (confirmation email, invited-member confirm + launch code, robust invite acceptance, KYC gate) | **Shipped & verified end-to-end on vercel.** Migration 0031 applied; Auth Redirect URLs configured for both domains. |
 | Role-scoped admin access (Maintenance Tech → Aircraft registry; Safety Officer → Emergency reviews / Incidents / Audit) — see §7 | **Shipped.** Requires **migration 0032** applied to the live DB (aircraft-write policy). |
-| Hand fresh `dist` to web team for pilothub | **`pilotops-dist-20261211.zip` ready** (built from `92a4ca3`: everything above incl. device licensing, real member remove/status, real Last active). Give with `DEPLOY-STATIC.md`. Backend is shared, so no separate DB step for pilothub. |
+| Hand fresh `dist` to web team for pilothub | **`pilotops-dist-20261211.zip` ready** (rebuilt from `d48bc14`: everything above incl. device licensing, real member remove/status, real Last active, DJI telemetry + keyed CARTO basemaps). Give with `DEPLOY-STATIC.md`. Backend is shared, so no separate DB step for pilothub. |
+| Live drone tracking & telemetry (DJI FlightHub 2) + CARTO basemaps — see §7.7 | **Shipped 2026-12-11.** Migration **0042** applied; gateway redeployed with DJI env; `VITE_CARTO_API_KEY` set in Vercel (Config) — maps verified working. **To do:** enter DJI SNs in the Aircraft registry; verify telemetry field mapping on the first live flight (check `dji device_state keys` in the gateway log); restrict the CARTO key by referrer. |
+| `*.vercel.app` unreachable on some networks | Seen 2026-12-11 on a `105.117.x` network (Vercel edge IPs time out; site fine elsewhere). A custom domain (e.g. `ops.ggis.africa`) on Vercel would avoid it. |
 | Member ops & tenant hardening (2026-12-11) — see §4 | **Shipped.** Migrations **0040 + 0041** applied to live DB; gateway + Caddy redeployed on the stream server; frontend pushed (`92a4ca3`). |
 | **Rotate the Supabase `service_role` key** | **Overdue** — it was pasted in chat during a stream-server setup. Rotate in the dashboard, update the EC2 `.env`, restart `stream-gateway`. |
 | Last active from the Android companion | Unverified — the heartbeat runs in the web app; if the companion has its own sign-in path (not the web app), its usage won't update `last_active`. |
@@ -480,8 +548,11 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
   `src/admin-app.jsx` (`ADMIN_PAGE_PERM`, nav filter, hash guard) — see §7.
 - **Views:** `src/views/*.jsx` — e.g. `members-invites.jsx`, `live-video.jsx`,
   `admin-email-settings.jsx`, `admin-danger.jsx` (org deletion).
-- **Gateway:** `services/stream-gateway/index.mjs` — auth, recordings, and all
-  outbound email (`/send-invite`, `/auth-email-hook`, `/send-summary`, `/send-test-email`).
+- **Gateway:** `services/stream-gateway/index.mjs` — auth, recordings, all
+  outbound email (`/send-invite`, `/auth-email-hook`, `/send-summary`, `/send-test-email`),
+  and the DJI FlightHub 2 telemetry poller (`pollDjiTelemetry`, `normalizeDjiState`).
+- **Live map/telemetry:** `src/api/live-flights.js` (realtime merge, staleness, map pins),
+  `src/shared.jsx` (`MapCanvas`, `BASEMAPS`), `src/views/live-stream.jsx`.
 - **Infra:** `docker-compose.yml`, `deploy/stream-server/`, `docker/Caddyfile`,
   `docker/mediamtx.yml`.
 - **DB:** `supabase/migrations/`, `cloud-bootstrap.sql`.
