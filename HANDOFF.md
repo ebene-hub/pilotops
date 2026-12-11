@@ -1,6 +1,6 @@
 # Pilot Ops — Project Handoff
 
-_Last updated: 2026-07-06_
+_Last updated: 2026-12-11_
 
 This document is the single-page orientation for anyone taking over, operating, or
 reviewing **Pilot Ops** — the GGIS UAV operations platform. It covers what the system
@@ -121,6 +121,27 @@ The project has **95 commits**. Grouped by theme:
 - Pilot lockout with admin notify + override; instant summary.
 - Incidents, emergency reviews, integrations, webhooks.
 - **Org deletion with a 48h grace period** + auto-purge.
+
+**Member ops & tenant hardening (2026-12-11)**
+- **Remove member** is now a real hard delete via gateway `POST /remove-member` (caller's
+  own org only; blocks removing yourself, the last admin, or a platform admin). Previously
+  it only dropped the row from the admin's screen.
+- **Member status** changes (suspend/standby/…) persist explicitly with an error toast on
+  failure (was a silent best-effort side-effect of the cache helper).
+- **Last active / Joined** in Members & Invites are real: mapped from
+  `profiles.last_active` / `created_at` (were hardcoded to page-load time). A heartbeat
+  (`src/api/activity.js`) stamps `last_active` on load, every 5 min while the tab is
+  visible, and on tab return — pilot app + admin console. "Never" = no recorded activity.
+- Gateway provisioning (`/platform/create-org`, `register-pilot`, `create-demo-pilot`)
+  looks up roles **within the target org** (was name-only → could pick another org's
+  role) and seeds org config (`seed_org_config`) first. Auth `deleteUser` errors are now
+  checked; `purgeOrg` fails loudly if the org row survives.
+- **Migration 0041** scopes `set_member_admin` / `set_member_roles` to the caller's org —
+  before, any org admin could promote or re-role a member of another org (see §5).
+- Caddy (both `deploy/stream-server/` and `docker/`) now routes `/platform/*` and
+  `/remove-member` to the gateway. **Before this, the stream server's Caddy answered
+  `/platform/*` itself with a plain 200**, so platform-console calls through it never
+  reached the gateway.
 
 **Deployment tooling & docs**
 - Managed path: Supabase Cloud + static host.
@@ -298,6 +319,10 @@ that registers — above and outside any single tenant. It deliberately crosses 
   account with no password and email a **recovery ("set password") link** (and also return
   it so the operator can copy it if email isn't configured). Provisioning emails use the
   **global** gateway transport (`SMTP_*`/`RESEND_API_KEY`).
+- Other gateway `/platform/*` endpoints: `create-demo-pilot`, `delete-member`,
+  `reset-password`. All are reached via Caddy's `handle /platform/*` route — if you add a
+  new top-level gateway path, add a matching `handle` in **both** Caddyfiles and the Vite
+  dev proxy (`vite.config.js`), then restart Caddy.
 
 **License model (0035):** `organizations.license_status` (active/suspended/expired),
 `license_expires_at` (date, null = none), `seat_limit` (int, null = ∞). Seat cap is
@@ -394,9 +419,12 @@ ssh -i ssh-keypair.pem ubuntu@pilotops-stream.duckdns.org
 cd ~/pilotops && git pull --ff-only
 cd deploy/stream-server && sudo docker compose up -d --build stream-gateway
 sudo docker compose logs --tail=50 stream-gateway
+sudo docker compose restart caddy   # only if a Caddyfile changed
 ```
 > SSH port 22 is IP-restricted; your IP rotates, so you may need to re-whitelist it in
 > the EC2 security group each session. See the `stream-server-ops` memory note.
+> On Windows, OpenSSH refuses `ssh-keypair.pem` if its ACL is too open — use a copy
+> restricted to your user only (`icacls <copy> /inheritance:r /grant:r "<you>:F"`).
 
 **Apply a DB migration** — run the SQL in the Supabase dashboard SQL editor against ref
 `zfpuulhgcubndcywfjxy`, or via the Supabase CLI.
@@ -420,7 +448,7 @@ The repo is **public**. The following must never be committed and are gitignored
 
 **Rules:** service_role / `sb_secret_` keys must **never** be a `VITE_` frontend variable
 (only publishable/anon may be baked into the bundle — `build-dist.sh` enforces this).
-Git commits end with `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
+Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>`.
 
 ---
 
@@ -430,7 +458,10 @@ Git commits end with `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
 |---|---|
 | Full onboarding flow (confirmation email, invited-member confirm + launch code, robust invite acceptance, KYC gate) | **Shipped & verified end-to-end on vercel.** Migration 0031 applied; Auth Redirect URLs configured for both domains. |
 | Role-scoped admin access (Maintenance Tech → Aircraft registry; Safety Officer → Emergency reviews / Incidents / Audit) — see §7 | **Shipped.** Requires **migration 0032** applied to the live DB (aircraft-write policy). |
-| Hand fresh `dist` to web team for pilothub | **`pilotops-dist-20260706.zip` ready** (carries everything above + duplicate-email guard). Give with `DEPLOY-STATIC.md`. Backend is shared, so no separate DB step for pilothub. |
+| Hand fresh `dist` to web team for pilothub | **`pilotops-dist-20261211.zip` ready** (built from `92a4ca3`: everything above incl. device licensing, real member remove/status, real Last active). Give with `DEPLOY-STATIC.md`. Backend is shared, so no separate DB step for pilothub. |
+| Member ops & tenant hardening (2026-12-11) — see §4 | **Shipped.** Migrations **0040 + 0041** applied to live DB; gateway + Caddy redeployed on the stream server; frontend pushed (`92a4ca3`). |
+| **Rotate the Supabase `service_role` key** | **Overdue** — it was pasted in chat during a stream-server setup. Rotate in the dashboard, update the EC2 `.env`, restart `stream-gateway`. |
+| Last active from the Android companion | Unverified — the heartbeat runs in the web app; if the companion has its own sign-in path (not the web app), its usage won't update `last_active`. |
 | **SPF/DKIM/DMARC for `pilothub.ggis.africa`** | **Blocking for real onboarding** — invited members must click the confirm email, which currently lands in spam. cPanel → Email Deliverability. |
 | Admin invite list is not realtime | Minor — the admin must refresh to see an accepted invite move to Active. Could add a realtime subscription if desired. |
 | Move production to a **company Supabase account** | Decided yes; guide written (`TRANSFER-GUIDE.md`). Not yet executed. |
