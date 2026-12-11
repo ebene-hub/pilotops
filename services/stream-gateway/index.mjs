@@ -519,6 +519,30 @@ async function provisionUser(email, name, redirectTo) {
 
 const genCode = () => String(Math.floor(100000 + Math.random() * 900000));
 
+// Ensure an org has its per-org roles/sectors/config (mirrors create_org_and_claim).
+async function ensureOrgConfig(orgId) {
+  const { error } = await admin.rpc("seed_org_config", { p_org: orgId });
+  if (error) throw new Error(error.message || "seed_org_config failed");
+}
+
+// Look up a role by name within one org (roles are unique per org_id since 0009).
+async function roleIdInOrg(orgId, name) {
+  const { data } = await admin.from("roles").select("id").eq("org_id", orgId).eq("name", name).maybeSingle();
+  return data?.id || null;
+}
+
+async function roleIdsInOrg(orgId, names) {
+  if (!names?.length) return [];
+  const { data } = await admin.from("roles").select("id, name").eq("org_id", orgId).in("name", names);
+  return data || [];
+}
+
+// Auth Admin deleteUser returns { error } rather than throwing — check it.
+async function deleteAuthUser(userId) {
+  const { error } = await admin.auth.admin.deleteUser(userId);
+  if (error) throw new Error(error.message || "deleteUser failed");
+}
+
 // Which org's transport sends platform provisioning/reset mail: the target org if
 // it has its OWN active config, else the platform sender org (borrowed). Keeps
 // tenant sends untouched (those resolve their own org first in transportForOrg).
@@ -566,6 +590,12 @@ app.post("/platform/create-org", async (req, res) => {
     .select("id").single();
   if (orgErr) return res.status(500).json({ ok: false, reason: orgErr.message });
 
+  try { await ensureOrgConfig(org.id); }
+  catch (e) {
+    try { await admin.from("organizations").delete().eq("id", org.id); } catch {}
+    return res.status(500).json({ ok: false, reason: e.message });
+  }
+
   const prov = await provisionUser(adminEmail, adminName, redirectTo);
   if (!prov.ok) { // roll back the org so a failed provision doesn't orphan it
     try { await admin.from("organizations").delete().eq("id", org.id); } catch {}
@@ -574,8 +604,8 @@ app.post("/platform/create-org", async (req, res) => {
 
   // Make them this org's admin (mirrors create_org_and_claim's effect).
   await admin.from("profiles").update({ org_id: org.id, is_admin: true, admin_role: "Ops Director", ...(adminName ? { full_name: adminName } : {}) }).eq("id", prov.userId);
-  const { data: dir } = await admin.from("roles").select("id").eq("name", "Director").maybeSingle();
-  if (dir?.id) { try { await admin.from("member_roles").insert({ profile_id: prov.userId, role_id: dir.id, org_id: org.id }); } catch {} }
+  const dirId = await roleIdInOrg(org.id, "Director");
+  if (dirId) { try { await admin.from("member_roles").insert({ profile_id: prov.userId, role_id: dirId, org_id: org.id }); } catch {} }
 
   const emailed = await sendAccountEmail(org.id, adminEmail, orgName, prov.link);
   log("platform/create-org", { org: org.id, adminEmail, emailed });
@@ -603,12 +633,14 @@ app.post("/platform/register-pilot", async (req, res) => {
     if ((count || 0) >= org.seat_limit) return res.status(409).json({ ok: false, reason: `seat limit reached (${org.seat_limit})` });
   }
 
+  try { await ensureOrgConfig(orgId); } catch (e) { return res.status(500).json({ ok: false, reason: e.message }); }
+
   const prov = await provisionUser(email, name, redirectTo);
   if (!prov.ok) return res.status(500).json({ ok: false, reason: prov.reason });
   await admin.from("profiles").update({ org_id: orgId, ...(name ? { full_name: name } : {}) }).eq("id", prov.userId);
   if (roles.length) {
-    const { data: roleRows } = await admin.from("roles").select("id, name").in("name", roles);
-    const rows = (roleRows || []).map((r) => ({ profile_id: prov.userId, role_id: r.id, org_id: orgId }));
+    const roleRows = await roleIdsInOrg(orgId, roles);
+    const rows = roleRows.map((r) => ({ profile_id: prov.userId, role_id: r.id, org_id: orgId }));
     if (rows.length) { try { await admin.from("member_roles").insert(rows); } catch {} }
   }
   // Optionally issue a 6-digit launch code (revealed once to the operator).
@@ -644,8 +676,39 @@ app.post("/platform/delete-member", async (req, res) => {
   if (!profileId) return res.status(400).json({ ok: false, reason: "member required" });
   const { data: isPa } = await admin.from("platform_admins").select("profile_id").eq("profile_id", profileId).maybeSingle();
   if (isPa) return res.status(400).json({ ok: false, reason: "can't delete a platform admin here" });
-  try { await admin.auth.admin.deleteUser(profileId); } catch (e) { return res.status(500).json({ ok: false, reason: e.message }); }
+  try { await deleteAuthUser(profileId); } catch (e) { return res.status(500).json({ ok: false, reason: e.message }); }
   log("platform/delete-member", { profile: profileId });
+  res.json({ ok: true });
+});
+
+// Org-admin remove: hard-delete a member in the caller's own organization.
+app.post("/remove-member", async (req, res) => {
+  const token = (req.body?.token || "").trim() || (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  const profileId = (req.body?.profileId || "").toString().trim();
+  if (!token) return res.status(401).json({ ok: false, reason: "unauthorized" });
+  if (!profileId) return res.status(400).json({ ok: false, reason: "member required" });
+
+  const { data: u } = await admin.auth.getUser(token);
+  const callerId = u?.user?.id;
+  if (!callerId) return res.status(401).json({ ok: false, reason: "unauthorized" });
+
+  const { data: caller } = await admin.from("profiles").select("id, org_id, is_admin").eq("id", callerId).maybeSingle();
+  if (!caller?.is_admin || !caller.org_id) return res.status(403).json({ ok: false, reason: "admin only" });
+  if (profileId === callerId) return res.status(400).json({ ok: false, reason: "can't remove yourself" });
+
+  const { data: target } = await admin.from("profiles").select("id, org_id, is_admin").eq("id", profileId).maybeSingle();
+  if (!target || target.org_id !== caller.org_id) return res.status(404).json({ ok: false, reason: "member not found" });
+
+  const { data: isPa } = await admin.from("platform_admins").select("profile_id").eq("profile_id", profileId).maybeSingle();
+  if (isPa) return res.status(400).json({ ok: false, reason: "can't remove a platform admin" });
+
+  if (target.is_admin) {
+    const { count } = await admin.from("profiles").select("id", { count: "exact", head: true }).eq("org_id", caller.org_id).eq("is_admin", true);
+    if ((count || 0) <= 1) return res.status(400).json({ ok: false, reason: "can't remove the last admin" });
+  }
+
+  try { await deleteAuthUser(profileId); } catch (e) { return res.status(500).json({ ok: false, reason: e.message }); }
+  log("remove-member", { org: caller.org_id, profile: profileId, by: callerId });
   res.json({ ok: true });
 });
 
@@ -697,6 +760,7 @@ app.post("/platform/create-demo-pilot", async (req, res) => {
   }
   const { data: org } = await admin.from("organizations").select("id, name").eq("id", orgId).maybeSingle();
   if (!org) return res.status(404).json({ ok: false, reason: "organization not found" });
+  try { await ensureOrgConfig(orgId); } catch (e) { return res.status(500).json({ ok: false, reason: e.message }); }
   if (!email) email = `demo-${Date.now().toString(36)}@demo.pilotops.local`;
   const password = "Demo-" + Math.random().toString(36).slice(2, 8) + Math.floor(10 + Math.random() * 89);
 
@@ -704,8 +768,8 @@ app.post("/platform/create-demo-pilot", async (req, res) => {
   if (create.error) return res.status(500).json({ ok: false, reason: create.error.message });
   const uid = create.data.user.id;
   await admin.from("profiles").update({ org_id: orgId, full_name: name, kyc_status: "verified" }).eq("id", uid);
-  const { data: pilotRole } = await admin.from("roles").select("id").eq("name", "Pilot").maybeSingle();
-  if (pilotRole?.id) { try { await admin.from("member_roles").insert({ profile_id: uid, role_id: pilotRole.id, org_id: orgId }); } catch {} }
+  const pilotRoleId = await roleIdInOrg(orgId, "Pilot");
+  if (pilotRoleId) { try { await admin.from("member_roles").insert({ profile_id: uid, role_id: pilotRoleId, org_id: orgId }); } catch {} }
   const code = genCode();
   const { error: cErr } = await admin.rpc("platform_set_pilot_code", { p_profile: uid, p_code: code });
   if (cErr) log("demo pilot set code failed", cErr.message);
@@ -887,8 +951,18 @@ async function purgeOrg(orgId) {
     try { await admin.storage.from(MEDIA_BUCKET).remove(paths.slice(i, i + 100)); } catch {}
   }
   const { data: profs } = await admin.from("profiles").select("id").eq("org_id", orgId);
-  for (const p of (profs || [])) { try { await admin.auth.admin.deleteUser(p.id); } catch {} }
-  await admin.from("organizations").delete().eq("id", orgId);
+  const userErrors = [];
+  for (const p of (profs || [])) {
+    try { await deleteAuthUser(p.id); }
+    catch (e) { userErrors.push(`${p.id}: ${e.message}`); }
+  }
+  // Prefer deleting the org even if some auth deletes failed (orphaned auth users
+  // can be cleaned manually); but surface a hard failure if the org row remains.
+  const { error: delErr } = await admin.from("organizations").delete().eq("id", orgId);
+  if (delErr) throw new Error(delErr.message || "organization delete failed");
+  const { data: still } = await admin.from("organizations").select("id").eq("id", orgId).maybeSingle();
+  if (still) throw new Error("organization still present after delete");
+  if (userErrors.length) log("purgeOrg auth delete warnings", { org: orgId, errors: userErrors });
 }
 
 async function sweepDeletedOrgs() {

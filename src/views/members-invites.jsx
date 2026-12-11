@@ -1,5 +1,6 @@
 import React from "react";
 import { refresh } from "../store.jsx";
+import { supabase } from "../api/supabase.js";
 // Members & Invites view — replaces standalone Stakeholders view.
 // Two tabs:
 //   • Active members — everyone who has accepted an invite (incl. seeded team)
@@ -10,6 +11,11 @@ const { useState: mvUseState, useEffect: mvUseEffect, useMemo: mvUseMemo } = Rea
 // Real roles from the DB (store global), mapped to this view's {key, desc} shape.
 // Read at render so the latest roles (incl. Co-pilot, GIS Analyst, …) are offered.
 const roleList = () => (window.ALL_ROLES || []).map(r => ({ key: r.name, desc: r.description || "" }));
+
+const gatewayBaseOf = () => {
+  const origin = window.location.origin;
+  try { return new URL(import.meta.env.VITE_STREAM_URL || origin, origin).origin; } catch { return origin; }
+};
 
 function MembersInvitesView() {
   const toast = useToast();
@@ -67,11 +73,8 @@ function MembersInvitesView() {
   // Email the invite link via the org's configured mail server (stream gateway).
   async function emailInvite(inv) {
     try {
-      const origin = window.location.origin;
-      const gatewayBase = (() => { try { return new URL(import.meta.env.VITE_STREAM_URL || origin, origin).origin; } catch { return origin; } })();
-      const sb = window.__supabase;
-      const token = (await sb.auth.getSession()).data?.session?.access_token || "";
-      const r = await fetch(`${gatewayBase}/send-invite`, {
+      const token = (await supabase.auth.getSession()).data?.session?.access_token || "";
+      const r = await fetch(`${gatewayBaseOf()}/send-invite`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token, email: inv.email, link: ivLinkFor(inv.token), roles: inv.roles, message: inv.message, inviterName: window.__poAdminUser?.name || "Your admin" }),
       });
@@ -139,32 +142,46 @@ function MembersInvitesView() {
     const next = members.map(m => m.id === id ? { ...m, ...patch, primaryRole: patch.roles?.[0] || m.primaryRole } : m);
     setMembers(next); ivSaveMembers(next);
     setEditingMember(null);
-    const sb = window.__supabase;
     const errs = [];
-    if (patch.roles) { const { error } = await sb.rpc("set_member_roles", { p_profile: id, p_roles: patch.roles }); if (error) errs.push(error.message); }
-    if (patch.name)  { const { error } = await sb.from("profiles").update({ full_name: patch.name }).eq("id", id); if (error) errs.push(error.message); }
+    if (patch.roles) { const { error } = await supabase.rpc("set_member_roles", { p_profile: id, p_roles: patch.roles }); if (error) errs.push(error.message); }
+    if (patch.name)  { const { error } = await supabase.from("profiles").update({ full_name: patch.name }).eq("id", id); if (error) errs.push(error.message); }
     if (errs.length) { toast({ kind: "warn", title: "Save failed", msg: errs[0] }); return; }
     try { await refresh(); } catch {}
     toast({ kind: "success", title: "Member updated", msg: patch.name });
   }
-  function removeMember(m) {
+  async function removeMember(m) {
     if (!confirm(`Remove ${m.name} from the team? They will lose access immediately.`)) return;
-    const next = members.filter(x => x.id !== m.id);
-    setMembers(next); ivSaveMembers(next);
-    toast({ kind: "info", title: "Member removed", msg: m.name });
     setMenuFor(null);
+    try {
+      const token = (await supabase.auth.getSession()).data?.session?.access_token || "";
+      const r = await fetch(`${gatewayBaseOf()}/remove-member`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, profileId: m.id }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) { toast({ kind: "warn", title: "Couldn't remove member", msg: j.reason || `Error ${r.status}` }); return; }
+      const next = members.filter(x => x.id !== m.id);
+      setMembers(next); ivSaveMembers(next);
+      try { await refresh(); } catch {}
+      toast({ kind: "info", title: "Member removed", msg: m.name });
+    } catch (e) {
+      toast({ kind: "warn", title: "Couldn't remove member", msg: e.message || "Gateway unreachable" });
+    }
   }
-  function changeStatus(m, newStatus) {
+  async function changeStatus(m, newStatus) {
+    setMenuFor(null);
+    const { error } = await supabase.from("profiles").update({ status: newStatus }).eq("id", m.id);
+    if (error) { toast({ kind: "warn", title: "Update failed", msg: error.message }); return; }
     const next = members.map(x => x.id === m.id ? { ...x, status: newStatus } : x);
     setMembers(next); ivSaveMembers(next);
+    try { await refresh(); } catch {}
     toast({ kind: "info", title: `Member ${newStatus}`, msg: m.name });
-    setMenuFor(null);
   }
   async function setKyc(m, status) {
     const next = members.map(x => x.id === m.id ? { ...x, kycStatus: status } : x);
     setMembers(next); ivSaveMembers(next);
     setMenuFor(null);
-    const { error } = await window.__supabase.rpc("set_kyc_status", { p_profile: m.id, p_status: status });
+    const { error } = await supabase.rpc("set_kyc_status", { p_profile: m.id, p_status: status });
     if (error) { toast({ kind: "warn", title: "Update failed", msg: error.message }); return; }
     try { await refresh(); } catch {}
     toast({ kind: status === "verified" ? "success" : "info", title: status === "verified" ? "KYC verified" : `KYC ${status}`, msg: m.name });

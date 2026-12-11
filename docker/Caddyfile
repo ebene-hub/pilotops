@@ -48,6 +48,12 @@
 	handle /email-status {
 		reverse_proxy stream-gateway:9000
 	}
+	handle /platform/* {
+		reverse_proxy stream-gateway:9000
+	}
+	handle /remove-member {
+		reverse_proxy stream-gateway:9000
+	}
 
 	handle {
 		reverse_proxy web:80

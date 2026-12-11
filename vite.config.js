@@ -17,6 +17,12 @@ export default defineConfig({
   server: {
     port: 5173,
     open: true,
+    // Stream-gateway (local :9000) — mirrors Caddy's /platform/* and /remove-member
+    // routes so platform console + org-admin remove work without a full Docker stack.
+    proxy: {
+      "/platform": { target: "http://localhost:9000", changeOrigin: true },
+      "/remove-member": { target: "http://localhost:9000", changeOrigin: true },
+    },
   },
   build: {
     rollupOptions: {

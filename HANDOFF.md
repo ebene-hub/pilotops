@@ -155,11 +155,13 @@ Applied in order under `supabase/migrations/`. Highlights:
 | 0037 | **platform_set_pilot_code** — platform-admin/service-role launch-code setter so the platform console can (re)set any member's code and issue codes for demo pilots (see §7.5) |
 | 0038 | **device licensing** — `license_keys` + `device_activations` tables; member RPCs `device_status`/`activate_device` (scoped to `auth_org()`), platform RPCs `platform_list_license_keys`/`platform_create_license_key`/`platform_revoke_license_key`/`platform_release_device`; `platform_list_orgs` gains a `device_count` (see §7.6) |
 | 0039 | **device token → text** — widens `device_activations.device_token` (uuid→text) and recreates `device_status`/`activate_device` with `p_token text`, so the Android companion can bind with its hardware `ANDROID_ID` alongside the web app's UUID (see §7.6) |
+| 0040 | **seed_org_config → service_role** — the gateway calls `seed_org_config` when provisioning orgs/pilots via `/platform/*` |
+| 0041 | **org-scoped member RPCs** — `set_member_admin` / `set_member_roles` restricted to the caller's org (were cross-tenant; roles matched by name across all orgs). Also deletes existing cross-org `member_roles` links |
 
 > **Pending live-DB migrations checklist.** These aren't obvious from the app code
 > (the policies/functions live only in the migration files). On any DB — especially a
 > fresh Supabase project — confirm **0033** (org isolation), **0034** (logbook attach),
-> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing) have been applied.
+> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping) have been applied.
 > `cloud-bootstrap.sql` bundles the base schema; the later migrations (0026+) must be
 > applied after if not included.
 

@@ -8,16 +8,10 @@ import { supabase } from "../api/supabase.js";
 
 function ivLoadMembers() { return window.__poMembers || []; }
 
-// Member edits (suspend/remove/roles) update the cache immediately; status
-// changes are persisted to profiles best-effort.
+// Cache-only write. Status / role / remove persist via explicit Supabase or
+// gateway calls in members-invites.jsx (not a side-effect of this helper).
 function ivSaveMembers(arr) {
   window.__poMembers = arr;
-  (arr || []).forEach((m) => {
-    if (m.id && m._dirtyStatus) {
-      supabase.from("profiles").update({ status: m.status }).eq("id", m.id);
-      delete m._dirtyStatus;
-    }
-  });
 }
 
 function ivLoadInvites() { return window.__poInvites || []; }
