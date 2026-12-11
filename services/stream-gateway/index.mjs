@@ -977,8 +977,127 @@ async function sweepDeletedOrgs() {
   }
 }
 
+// ---- DJI FlightHub 2: live drone position + telemetry ---------------------
+// While a flight is live, poll FlightHub 2 for the device state of the drone whose
+// SN matches the flight's aircraft.serial, and write it to the flight row
+// (drone_lat/drone_lng/telemetry/telemetry_at — migration 0042). Browsers pick it
+// up over the existing flights realtime channel; the DJI token never leaves here.
+const DJI_API = (process.env.DJI_FLIGHTHUB_API_URL || "https://es-flight-api-us.djigate.com").replace(/\/$/, "");
+const DJI_TOKEN = process.env.DJI_FLIGHTHUB_API_TOKEN || "";
+// Optional: restrict to these FlightHub projects (comma-separated); blank = all projects in the org.
+const DJI_PROJECTS = (process.env.DJI_FLIGHTHUB_PROJECT_UUID || "").split(",").map((s) => s.trim()).filter(Boolean);
+const DJI_POLL_MS = Math.max(Number(process.env.DJI_POLL_MS || 3000), 1000);
+
+async function djiGet(path, projectUuid) {
+  const r = await fetch(DJI_API + path, {
+    headers: {
+      "X-User-Token": DJI_TOKEN, "X-Request-Id": crypto.randomUUID(), "X-Language": "en",
+      ...(projectUuid ? { "X-Project-Uuid": projectUuid } : {}),
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok || !j || j.code !== 0) throw new Error(`DJI ${path}: ${j?.message || r.status}`);
+  return j.data;
+}
+
+// SN (upper-case) -> { project, callsign, online }. Refreshed at most once a minute,
+// and only when a live flight's serial isn't in it (or every 10 min regardless).
+let djiDevices = new Map();
+let djiDevicesAt = 0;
+async function refreshDjiDevices(force = false) {
+  const age = Date.now() - djiDevicesAt;
+  if (!force && age < 60000) return;
+  djiDevicesAt = Date.now();
+  const projects = DJI_PROJECTS.length ? DJI_PROJECTS
+    : ((await djiGet("/openapi/v0.1/project"))?.list || []).map((p) => p.uuid);
+  const next = new Map();
+  for (const project of projects) {
+    try {
+      const list = (await djiGet("/openapi/v0.1/project/device", project))?.list || [];
+      for (const d of list) {
+        if (d.drone?.sn) next.set(d.drone.sn.toUpperCase(), { project, callsign: d.drone.callsign, online: !!d.drone.device_online_status });
+      }
+    } catch (e) { log("dji device list failed", { project, err: e.message }); }
+  }
+  djiDevices = next;
+}
+
+// Find the first finite number under any of `keys`, searching nested objects
+// breadth-first (FlightHub's device_state nests battery/position blocks).
+function deepNum(obj, keys, depth = 4) {
+  let level = [obj];
+  for (let d = 0; d <= depth && level.length; d++) {
+    const next = [];
+    for (const o of level) {
+      if (!o || typeof o !== "object") continue;
+      for (const k of keys) { const v = Number(o[k]); if (o[k] != null && o[k] !== "" && Number.isFinite(v)) return v; }
+      for (const v of Object.values(o)) if (v && typeof v === "object") next.push(v);
+    }
+    level = next;
+  }
+  return null;
+}
+
+function normalizeDjiState(state) {
+  const lat = deepNum(state, ["latitude", "lat"]);
+  const lng = deepNum(state, ["longitude", "lng", "lon"]);
+  const t = {
+    lat, lng,
+    alt: deepNum(state, ["elevation", "relative_height", "height_relative"]), // m above take-off
+    height: deepNum(state, ["height", "altitude"]),                          // m ellipsoid / ASL
+    speed: deepNum(state, ["horizontal_speed", "ground_speed", "speed"]),    // m/s
+    vspeed: deepNum(state, ["vertical_speed"]),                              // m/s
+    heading: deepNum(state, ["attitude_head", "heading", "yaw"]),            // deg
+    battery: deepNum(state, ["capacity_percent", "battery_percent"]),        // %
+    flightTimeLeft: deepNum(state, ["remain_flight_time"]),                  // s
+    homeDistance: deepNum(state, ["home_distance"]),                         // m
+    wind: deepNum(state, ["wind_speed"]),
+    gps: deepNum(state, ["gps_number"]),
+    rtk: deepNum(state, ["rtk_number"]),
+    mode: deepNum(state, ["mode_code"]),
+    signal: deepNum(state, ["sdr_quality", "signal_quality", "link_quality"]),
+  };
+  // (0,0) means "no fix" on DJI aircraft.
+  const hasFix = lat != null && lng != null && !(lat === 0 && lng === 0) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  return { t, hasFix };
+}
+
+const djiLoggedShape = new Set();
+let djiBusy = false;
+async function pollDjiTelemetry() {
+  if (!DJI_TOKEN || djiBusy) return;
+  djiBusy = true;
+  try {
+    const { data: live } = await admin.from("flights").select("id, aircraft:aircraft_id(serial)").eq("status", "live");
+    const targets = (live || []).map((f) => ({ id: f.id, sn: (f.aircraft?.serial || "").trim().toUpperCase() })).filter((f) => f.sn);
+    if (!targets.length) return;
+    if (targets.some((f) => !djiDevices.has(f.sn)) || Date.now() - djiDevicesAt > 600000) await refreshDjiDevices();
+    for (const f of targets) {
+      const dev = djiDevices.get(f.sn);
+      if (!dev) continue;
+      try {
+        const data = await djiGet(`/openapi/v0.1/device/${encodeURIComponent(f.sn)}/state`, dev.project);
+        const state = data?.device_state;
+        if (!state) continue; // offline / not reporting
+        if (!djiLoggedShape.has(f.sn)) { djiLoggedShape.add(f.sn); log("dji device_state keys", { sn: f.sn, keys: Object.keys(state) }); }
+        const { t, hasFix } = normalizeDjiState(state);
+        const raw = JSON.stringify(state);
+        const telemetry = { ...t, sn: f.sn, callsign: dev.callsign, source: "dji-fh2", ...(raw.length <= 8000 ? { raw: state } : {}) };
+        await admin.from("flights").update({
+          telemetry, telemetry_at: new Date().toISOString(),
+          ...(hasFix ? { drone_lat: t.lat, drone_lng: t.lng } : {}),
+        }).eq("id", f.id);
+      } catch (e) { log("dji state poll failed", { sn: f.sn, err: e.message }); }
+    }
+  } catch (e) {
+    log("dji telemetry poll error", e.message);
+  } finally { djiBusy = false; }
+}
+
 app.listen(PORT, () => {
   log(`stream-gateway listening on :${PORT}`);
+  if (DJI_TOKEN) { log(`dji telemetry: polling ${DJI_API} every ${DJI_POLL_MS}ms`); setInterval(pollDjiTelemetry, DJI_POLL_MS); }
   setInterval(reconcile, POLL_MS);
   setInterval(scanRecordings, Math.max(POLL_MS, 15000));
   cleanupRecordings();

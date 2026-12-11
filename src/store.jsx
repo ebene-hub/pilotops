@@ -72,7 +72,12 @@ function mapFlight(f, liveSet) {
     area: f.area, coverageKm: Number(f.coverage_km || 0),
     duration: started ? fmtClock((f.ended_at ? new Date(f.ended_at).getTime() : Date.now()) - new Date(started).getTime()) : "00:00:00",
     started: hhmm(started), status: f.status, altitude: f.altitude || 0,
-    speed: 0, signal: 90, lat: f.cur_lat ?? f.launch_lat, lng: f.cur_lng ?? f.launch_lng,
+    speed: null, signal: null, lat: f.cur_lat ?? f.launch_lat, lng: f.cur_lng ?? f.launch_lng,
+    // Controller (companion GPS) vs aircraft (DJI FlightHub, via the gateway — 0042).
+    controllerLat: f.cur_lat ?? null, controllerLng: f.cur_lng ?? null,
+    droneLat: f.drone_lat ?? null, droneLng: f.drone_lng ?? null,
+    telemetry: f.telemetry || null, telemetryAt: f.telemetry_at ? new Date(f.telemetry_at).getTime() : null,
+    aircraftSerial: f.aircraft?.serial || "",
     emergency: f.emergency, emergencyType: f.emergency_type, justification: f.justification,
     streamStatus: f.stream_status || "offline", streamStartedAt: f.stream_started_at || null,
     shareKey: f.share_key || null, ingestKey: f.ingest_key || null,

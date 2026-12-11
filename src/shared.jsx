@@ -335,6 +335,15 @@ const StatusBadge = ({ status }) => {
 /* ---------- Map (real tile basemaps via Leaflet) ---------- */
 // Basemap presets backed by real tile services: OpenStreetMap, Esri (ArcGIS
 // Online), and CARTO. Keys match the tweaks-panel + basemap switch options.
+// CARTO now requires an API key (keyless requests get an "API KEY REQUIRED"
+// tile). The key is a public, browser-side tile key (restrict it by referrer in
+// the CARTO dashboard). Without one, the CARTO presets fall back to Esri canvases.
+const CARTO_KEY = import.meta.env.VITE_CARTO_API_KEY || "";
+const CARTO_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>';
+const cartoOr = (style, label, fallbackUrl, fallbackAttr) => CARTO_KEY
+  ? { label, url: `https://basemaps.cartocdn.com/rastertiles/${style}/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, attribution: CARTO_ATTR, maxZoom: 20 }
+  : { label, url: fallbackUrl, attribution: fallbackAttr, maxZoom: 16 };
+const ESRI_CANVAS_ATTR = "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ";
 const BASEMAPS = {
   streets: {
     label: "Streets",
@@ -354,19 +363,14 @@ const BASEMAPS = {
     attribution: "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, USGS, NOAA",
     maxZoom: 19,
   },
-  dark: {
-    label: "Dark",
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: "abcd", maxZoom: 20,
-  },
-  carto: {
-    label: "Light",
-    url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: "abcd", maxZoom: 20,
-  },
+  dark: cartoOr("dark_all", "Dark",
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", ESRI_CANVAS_ATTR),
+  carto: cartoOr("light_all", "Light",
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", ESRI_CANVAS_ATTR),
+  voyager: cartoOr("voyager", "Voyager",
+    "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'),
 };
+const BASEMAP_PRESETS = ["voyager", "streets", "satellite", "topographic", "dark", "carto"];
 
 // Operations area — centered on the active-flight cluster (≈ northern Nigeria).
 const MAP_CENTER = [12.5, 9.3];
@@ -401,7 +405,7 @@ function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false
   const lastFitRef = useRef("");
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
-  const presets = ["streets", "satellite", "topographic", "dark", "carto"];
+  const presets = BASEMAP_PRESETS;
 
   // Init the Leaflet map once.
   useEffect(() => {
@@ -459,9 +463,14 @@ function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false
       const ll = pinLatLng(p);
       const color = resolveColor(p.color);
       if (p.kind === "drone") {
-        const html = `<span class="map-drone" style="--c:${color}"><span class="map-drone-pulse"></span><span class="map-drone-dot"></span></span>` +
+        // Optional heading arrow (DJI telemetry) + dimmed look when the fix is stale.
+        const arrow = p.heading != null ? `<span class="map-drone-heading" style="transform:rotate(${Math.round(p.heading)}deg)"></span>` : "";
+        const html = `<span class="map-drone${p.stale ? " stale" : ""}" style="--c:${color}">${arrow}<span class="map-drone-pulse"></span><span class="map-drone-dot"></span></span>` +
           (p.label ? `<span class="map-pin-label">${p.label}</span>` : "");
         L.marker(ll, { icon: L.divIcon({ className: "map-pin-icon", html, iconSize: [14, 14], iconAnchor: [7, 7] }), zIndexOffset: 1000 }).addTo(grp);
+      } else if (p.kind === "controller") {
+        const html = `<span class="map-ctrl" style="--c:${color}"></span>` + (p.label ? `<span class="map-pin-label">${p.label}</span>` : "");
+        L.marker(ll, { icon: L.divIcon({ className: "map-pin-icon", html, iconSize: [12, 12], iconAnchor: [6, 6] }), zIndexOffset: 900 }).addTo(grp);
       } else {
         L.circleMarker(ll, { radius: p.size || 5, color: "#fff", weight: 1.5, fillColor: color, fillOpacity: 1 }).addTo(grp);
         if (p.label) {
@@ -500,7 +509,8 @@ function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false
           <div style={{ fontWeight: 600, marginBottom: 6, color: "var(--text)" }}>Legend</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             {heatmap && <div style={{ display: "flex", gap: 6, alignItems: "center" }}><span style={{ width: 10, height: 10, borderRadius: "50%", background: "linear-gradient(135deg, #ef4444, #f97316)" }}/><span>Incident hotspot</span></div>}
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}><span style={{ width: 10, height: 10, borderRadius: "50%", background: "var(--accent)" }}/><span>Active flight</span></div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}><span style={{ width: 10, height: 10, borderRadius: "50%", background: "var(--accent)" }}/><span>{pins.some(p => p.kind === "controller") ? "Drone" : "Active flight"}</span></div>
+            {pins.some(p => p.kind === "controller") && <div style={{ display: "flex", gap: 6, alignItems: "center" }}><span style={{ width: 9, height: 9, borderRadius: 2, border: "2px solid var(--accent)", background: "var(--surface)" }}/><span>Controller</span></div>}
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}><span style={{ width: 10, height: 10, borderRadius: "50%", background: "#16a34a" }}/><span>Station</span></div>
           </div>
         </div>

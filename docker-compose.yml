@@ -78,6 +78,9 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       SEND_EMAIL_HOOK_SECRET: ${SEND_EMAIL_HOOK_SECRET:-}
       AUTH_EMAIL_ORG_ID: ${AUTH_EMAIL_ORG_ID:-}
+      DJI_FLIGHTHUB_API_URL: ${DJI_FLIGHTHUB_API_URL:-https://es-flight-api-us.djigate.com}
+      DJI_FLIGHTHUB_API_TOKEN: ${DJI_FLIGHTHUB_API_TOKEN:-}
+      DJI_FLIGHTHUB_PROJECT_UUID: ${DJI_FLIGHTHUB_PROJECT_UUID:-}
     volumes:
       - mediamtx_recordings:/recordings
     networks:

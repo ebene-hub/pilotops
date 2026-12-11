@@ -1,6 +1,7 @@
 import React from "react";
 import { getCurrentPosition } from "../api/geo.js";
 import { refresh } from "../store.jsx";
+import { useLiveFlights, flightMapItems, liveTelemetry, fmtNum } from "../api/live-flights.js";
 // Pilot Ops — Flight Hub view: pilot dispatch, active flights, log new flight modal
 const { useState: fhUseState, useMemo: fhUseMemo, useEffect: fhUseEffect } = React;
 
@@ -25,12 +26,14 @@ function FlightHubView({ basemap, setBasemap, onStartFlight, onOpenStream, onEme
     return () => { cancelled = true; };
   }, []);
 
-  const flightPins = ACTIVE_FLIGHTS.map((f, i) => ({
-    lat: f.lat, lng: f.lng, x: 25 + i * 18, y: 30 + (i % 2) * 25, kind: "drone",
-    color: f.pilot?.color || "#2563eb",
+  // Live positions: drone (DJI FlightHub telemetry) + controller (companion GPS).
+  const liveFlights = useLiveFlights(ACTIVE_FLIGHTS);
+  const flightItems = liveFlights.map((f) => flightMapItems(f, {
     // Show the pilot's registered ID + name (fall back to the flight code).
     label: f.pilot ? `${f.pilot.shortId || ""} ${f.pilot.name}`.trim() : f.id,
   }));
+  const flightPins = flightItems.flatMap((x) => x.pins);
+  const flightPaths = flightItems.flatMap((x) => x.paths);
   const stationPins = STATIONS.map((s, i) => ({
     lat: s.lat, lng: s.lng, x: 18 + i * 22, y: 70, kind: "pin", color: "#16a34a", label: s.name, size: 6
   }));
@@ -85,7 +88,7 @@ function FlightHubView({ basemap, setBasemap, onStartFlight, onOpenStream, onEme
               <button className="btn btn-sm btn-ghost" title="Expand map" onClick={() => setMapExpanded(true)}><Icon name="expand" size={13}/></button>
             </div>
           </div>
-          <MapCanvas basemap={basemap} pins={[...myPin, ...flightPins, ...stationPins]} height={420} onBasemapChange={setBasemap}/>
+          <MapCanvas basemap={basemap} pins={[...myPin, ...flightPins, ...stationPins]} flightPaths={flightPaths} height={420} onBasemapChange={setBasemap}/>
         </div>
 
         {/* Pilots column */}
@@ -123,11 +126,11 @@ function FlightHubView({ basemap, setBasemap, onStartFlight, onOpenStream, onEme
             <thead>
               <tr>
                 <th>Flight ID</th><th>Pilot</th><th>UAV</th><th>Area</th><th>Station</th>
-                <th>Duration</th><th>Altitude</th><th>Signal</th><th>Status</th><th></th>
+                <th>Duration</th><th>Altitude</th><th>Battery</th><th>Status</th><th></th>
               </tr>
             </thead>
             <tbody>
-              {ACTIVE_FLIGHTS.filter(f => matchQ(`${f.id} ${f.area} ${f.pilot?.name || ""}`)).map(f => (
+              {liveFlights.filter(f => matchQ(`${f.id} ${f.area} ${f.pilot?.name || ""}`)).map(f => { const tel = liveTelemetry(f); return (
                 <tr key={f.id} className="clickable" onClick={() => onOpenStream(f)}>
                   <td className="mono" style={{ fontWeight: 600 }}>{f.id}</td>
                   <td>
@@ -143,19 +146,24 @@ function FlightHubView({ basemap, setBasemap, onStartFlight, onOpenStream, onEme
                   <td>{f.area}</td>
                   <td className="mono">{f.station?.name || "—"}</td>
                   <td className="mono tabular">{f.duration}</td>
-                  <td className="mono tabular">{f.altitude}m</td>
+                  <td className="mono tabular">
+                    {tel?.alt != null ? `${fmtNum(tel.alt)}m` : `${f.altitude}m`}
+                    <div className="muted" style={{ fontSize: 11 }}>{tel?.alt != null ? "live" : "planned"}</div>
+                  </td>
                   <td>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <div style={{ width: 40, height: 4, background: "var(--bg-muted)", borderRadius: 2, overflow: "hidden" }}>
-                        <div style={{ height: "100%", width: `${f.signal}%`, background: f.signal > 75 ? "var(--success)" : f.signal > 50 ? "var(--warning)" : "var(--danger)" }}/>
+                    {tel?.battery != null ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <div style={{ width: 40, height: 4, background: "var(--bg-muted)", borderRadius: 2, overflow: "hidden" }}>
+                          <div style={{ height: "100%", width: `${tel.battery}%`, background: tel.battery > 50 ? "var(--success)" : tel.battery > 25 ? "var(--warning)" : "var(--danger)" }}/>
+                        </div>
+                        <span className="mono tabular" style={{ fontSize: 11 }}>{fmtNum(tel.battery)}%</span>
                       </div>
-                      <span className="mono tabular" style={{ fontSize: 11 }}>{f.signal}%</span>
-                    </div>
+                    ) : <span className="muted" style={{ fontSize: 11 }}>—</span>}
                   </td>
                   <td><StatusBadge status={f.status}/></td>
                   <td><button className="btn btn-sm" onClick={e => { e.stopPropagation(); onOpenStream(f); }}><Icon name="video" size={12}/> Watch</button></td>
                 </tr>
-              ))}
+              ); })}
             </tbody>
           </table>
         </div>
@@ -173,7 +181,7 @@ function FlightHubView({ basemap, setBasemap, onStartFlight, onOpenStream, onEme
       <Modal open={mapExpanded} onClose={() => setMapExpanded(false)} size="xl"
         title="Live operations map"
         subtitle={ACTIVE_FLIGHTS.length > 0 ? `${ACTIVE_FLIGHTS.length} active · ${STATIONS.length} stations` : "No active flights"}>
-        <MapCanvas basemap={basemap} pins={[...myPin, ...flightPins, ...stationPins]} height={560} onBasemapChange={setBasemap}/>
+        <MapCanvas basemap={basemap} pins={[...myPin, ...flightPins, ...stationPins]} flightPaths={flightPaths} height={560} onBasemapChange={setBasemap}/>
       </Modal>
 
     </div>

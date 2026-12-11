@@ -1,6 +1,7 @@
 import React from "react";
 import { supabase } from "../api/supabase.js";
 import { refresh } from "../store.jsx";
+import { useLiveFlights, liveTelemetry, fmtNum } from "../api/live-flights.js";
 // Pilot Ops — Multi-screen ops grid (simultaneous pilot feeds)
 const { useState: msUseState, useRef: msUseRef, useEffect: msUseEffect } = React;
 
@@ -34,7 +35,7 @@ function MultiScreenView({ basemap, onFocus }) {
     return () => { supabase.removeChannel(ch); };
   }, []);
 
-  const active = ACTIVE_FLIGHTS || [];
+  const active = useLiveFlights(ACTIVE_FLIGHTS || []); // + live DJI telemetry
   const totalTiles = Math.max(slots, active.length, 1);
   const dynamicCols = totalTiles <= 1 ? 1 : totalTiles <= 4 ? 2 : totalTiles <= 9 ? 3 : 4;
   // Keep the named presets for the default ≤4 wall; grow to a dynamic grid once
@@ -142,6 +143,7 @@ function MultiScreenView({ basemap, onFocus }) {
 }
 
 function FeedTile({ flight, index, onFocus, onPin }) {
+  const tel = liveTelemetry(flight);
   return (
     <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10, overflow: "hidden", position: "relative", display: "flex", flexDirection: "column" }}>
       {/* tile head */}
@@ -164,10 +166,10 @@ function FeedTile({ flight, index, onFocus, onPin }) {
 
       {/* tile foot — telemetry */}
       <div style={{ display: "flex", gap: 10, padding: "6px 10px", borderTop: "1px solid var(--border)", background: "var(--surface-2)", fontSize: 11 }} className="mono">
-        <span><Icon name="altitude" size={10}/> {flight.altitude || 0}m</span>
-        <span><Icon name="pulse" size={10}/> {(flight.speed ?? 0).toFixed(1)}m/s</span>
-        <span style={{ color: flight.signal > 75 ? "var(--success)" : flight.signal > 50 ? "var(--warning)" : "var(--danger)" }}><Icon name="signal" size={10}/> {flight.signal ?? "—"}%</span>
-        <span><Icon name="battery" size={10}/> {flight.uav?.battery ?? "—"}%</span>
+        <span title={tel ? "Altitude above take-off (DJI)" : "Planned altitude"}><Icon name="altitude" size={10}/> {tel?.alt != null ? fmtNum(tel.alt) : (flight.altitude || 0)}m</span>
+        <span><Icon name="pulse" size={10}/> {fmtNum(tel?.speed, 1)}m/s</span>
+        <span style={{ color: tel?.battery == null ? undefined : tel.battery > 50 ? "var(--success)" : tel.battery > 25 ? "var(--warning)" : "var(--danger)" }}><Icon name="battery" size={10}/> {fmtNum(tel?.battery)}%</span>
+        {!tel && <span className="muted">no DJI link</span>}
         <span className="muted" style={{ marginLeft: "auto" }}>{flight.duration}</span>
       </div>
     </div>

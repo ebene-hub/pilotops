@@ -53,7 +53,7 @@ const TITLES = {
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
   "theme": "light",
   "accent": "#2563eb",
-  "basemap": "carto",
+  "basemap": "voyager",
   "density": "regular",
   "sector": "generic",
   "sidebarPos": "left",
@@ -471,7 +471,7 @@ function PilotOpsTweaks({ t, setTweak }) {
       <TweakRadio label="Density" value={t.density} options={["compact", "regular", "comfy"]} onChange={v => setTweak("density", v)}/>
 
       <TweakSection label="Map"/>
-      <TweakSelect label="Basemap" value={t.basemap} options={["streets", "satellite", "topographic", "dark", "carto"]} onChange={v => setTweak("basemap", v)}/>
+      <TweakSelect label="Basemap" value={t.basemap} options={["voyager", "streets", "satellite", "topographic", "dark", "carto"]} onChange={v => setTweak("basemap", v)}/>
 
       <TweakSection label="Sector preset"/>
       <TweakSelect label="Sector" value={t.sector}

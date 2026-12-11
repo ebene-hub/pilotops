@@ -268,8 +268,8 @@ function AdminAircraftView() {
                 {DRONE_MODELS.map(m => <option key={m} value={m}/>)}
               </datalist>
             </Fld>
-            <Fld label="Serial number" hint="From manufacturer">
-              <input className="input mono" value={editingAc.serial || ""} onChange={e => setEditingAc({ ...editingAc, serial: e.target.value })} placeholder="from the airframe label"/>
+            <Fld label="Serial number" hint="DJI aircraft SN — links live telemetry from FlightHub 2">
+              <input className="input mono" value={editingAc.serial || ""} onChange={e => setEditingAc({ ...editingAc, serial: e.target.value.trim().toUpperCase() })} placeholder="e.g. 1581F8DBW256R00A2QEJ"/>
             </Fld>
             <Fld label="Payload">
               <select className="select" value={editingAc.payload} onChange={e => setEditingAc({ ...editingAc, payload: e.target.value })}>

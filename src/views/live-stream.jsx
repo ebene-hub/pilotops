@@ -1,6 +1,7 @@
 import React from "react";
 import { supabase } from "../api/supabase.js";
 import { refresh } from "../store.jsx";
+import { applyFlightRow, liveTelemetry, flightMapItems, fmtNum } from "../api/live-flights.js";
 // Pilot Ops — Live Stream viewer (single pilot) — telemetry, chat, screenshot, AI annotations
 const { useState: lsUseState, useEffect: lsUseEffect, useRef: lsUseRef } = React;
 
@@ -12,10 +13,13 @@ function LiveStreamView({ flight, basemap, setBasemap, onEndFlight }) {
   // flight's possibly-stale status). Else the first active flight, else nothing
   // (empty state) — never render a completed/stale flight as "live".
   const active = window.ACTIVE_FLIGHTS || [];
-  const f = active.find(x => x.dbId && x.dbId === flight?.dbId) || active[0] || null;
+  const baseFlight = active.find(x => x.dbId && x.dbId === flight?.dbId) || active[0] || null;
   const [duration, setDuration] = lsUseState(0);
   const [chat, setChat] = lsUseState([]);
-  const [pos, setPos] = lsUseState(null);
+  // Latest flights row (controller GPS + DJI drone position/telemetry), merged in.
+  const [liveRow, setLiveRow] = lsUseState(null);
+  const f = baseFlight ? applyFlightRow(baseFlight, liveRow?.id === baseFlight.dbId ? liveRow : null) : null;
+  const tel = liveTelemetry(f);
   const [online, setOnline] = lsUseState(1);
   const [viewers, setViewers] = lsUseState(0);
   const [draft, setDraft] = lsUseState("");
@@ -111,6 +115,7 @@ function LiveStreamView({ flight, basemap, setBasemap, onEndFlight }) {
   // Only crew who can start/manage flights may end one (pilot, commander, admin…).
   const canEndFlight = !window.hasPerm || window.hasPerm("flight.create");
 
+  // (The 1s duration tick also re-renders, so telemetry staleness stays current.)
   lsUseEffect(() => {
     const t = setInterval(() => setDuration(d => d + 1), 1000);
     return () => clearInterval(t);
@@ -162,19 +167,19 @@ function LiveStreamView({ flight, basemap, setBasemap, onEndFlight }) {
     return () => { channels.forEach((ch) => { try { supabase.removeChannel(ch); } catch {} }); setViewers(0); };
   }, [f?.dbId]);
 
-  // Show the CONTROLLER's location on the map (not this PC's). The GGIS UAV
-  // Companion app streams the controller's GPS to the flight's cur_lat/cur_lng
-  // while casting; we read it live here. The PC's browser location is no longer
-  // written — it could be far from the field (e.g. an HQ desk).
+  // Live position: the CONTROLLER (GGIS UAV Companion GPS → cur_lat/cur_lng) and
+  // the DRONE (DJI FlightHub 2 device state → drone_lat/drone_lng + telemetry,
+  // written by the stream-gateway). Never this PC's location — it could be far
+  // from the field (e.g. an HQ desk).
   lsUseEffect(() => {
     if (!f?.dbId) return;
     let channel;
-    supabase.from("flights").select("cur_lat, cur_lng").eq("id", f.dbId).maybeSingle()
-      .then(({ data }) => { if (data && data.cur_lat != null) setPos({ lat: data.cur_lat, lng: data.cur_lng }); });
+    supabase.from("flights").select("id, cur_lat, cur_lng, drone_lat, drone_lng, telemetry, telemetry_at").eq("id", f.dbId).maybeSingle()
+      .then(({ data }) => { if (data) setLiveRow((r) => r?.id === data.id ? r : data); });
     channel = supabase.channel("flightpos:" + f.dbId)
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "flights", filter: "id=eq." + f.dbId },
         (p) => {
-          if (p.new?.cur_lat != null) setPos({ lat: p.new.cur_lat, lng: p.new.cur_lng });
+          if (p.new?.id) setLiveRow(p.new);
           // The pilot in command ended (or flagged) the mission → end this live
           // view in sync for everyone else watching it (e.g. the co-pilot). The
           // guard stops the person who clicked End from double-handling.
@@ -304,13 +309,26 @@ function LiveStreamView({ flight, basemap, setBasemap, onEndFlight }) {
             </div>
           </div>
 
-          {/* Telemetry strip */}
+          {/* Telemetry strip — live from DJI FlightHub 2 (via the gateway) */}
           <div className="grid-4">
-            <TelemTile label="Altitude" value={f.altitude} unit="m AGL" icon="altitude" delta="+12" trend="up"/>
-            <TelemTile label="Ground speed" value={f.speed.toFixed(1)} unit="m/s" icon="pulse"/>
-            <TelemTile label="Signal" value={f.signal} unit="%" icon="signal" sub="LTE + RF backup"/>
-            <TelemTile label="Battery" value={f.uav?.battery ?? "—"} unit="%" icon="battery" sub={f.uav?.battery != null ? `${Math.floor((f.uav.battery/100)*42)} min remaining` : "—"}/>
+            <TelemTile label="Altitude" value={fmtNum(tel?.alt)} unit="m (rel. take-off)" icon="altitude"
+              sub={tel ? `V/S ${fmtNum(tel.vspeed, 1)} m/s` : `Planned ${f.altitude || 0} m`}/>
+            <TelemTile label="Ground speed" value={fmtNum(tel?.speed, 1)} unit="m/s" icon="pulse"
+              sub={tel?.heading != null ? `Heading ${fmtNum(((tel.heading % 360) + 360) % 360)}°` : undefined}/>
+            <TelemTile label="Battery" value={fmtNum(tel?.battery)} unit="%" icon="battery"
+              sub={tel?.flightTimeLeft != null ? `${Math.floor(tel.flightTimeLeft / 60)} min flight time left` : undefined}/>
+            <TelemTile label="Distance from home" value={fmtNum(tel?.homeDistance)} unit="m" icon="signal"
+              sub={tel ? `GPS ${fmtNum(tel.gps)} sats${tel.rtk ? ` · RTK ${fmtNum(tel.rtk)}` : ""}` : undefined}/>
           </div>
+          {!tel && (
+            <div className="muted" style={{ fontSize: 12, marginTop: -4 }}>
+              {f.telemetryAt
+                ? `DJI telemetry lost — last update ${Math.round((Date.now() - f.telemetryAt) / 1000)}s ago.`
+                : f.aircraftSerial
+                  ? `Waiting for DJI FlightHub telemetry from ${f.aircraftSerial} — the drone must be online in FlightHub 2.`
+                  : "No DJI telemetry — set this aircraft's serial number (DJI SN) in the Aircraft registry to link it to FlightHub 2."}
+            </div>
+          )}
 
           {/* Screenshots taken */}
           <div className="card">
@@ -340,7 +358,9 @@ function LiveStreamView({ flight, basemap, setBasemap, onEndFlight }) {
               <div className="card-title">Live position</div>
               <span className="badge badge-accent" style={{ marginLeft: "auto" }}><span className="dot"/>{f.pilot?.name || f.id}</span>
             </div>
-            <MapCanvas basemap={basemap} pins={[{ lat: pos?.lat ?? f.lat, lng: pos?.lng ?? f.lng, x: 45, y: 40, kind: "drone", color: f.pilot?.color || "#2563eb", label: f.id }]} height={180} showLegend={false}/>
+            {(() => { const m = flightMapItems(f, { label: f.uav?.id || f.id }); return (
+              <MapCanvas basemap={basemap} pins={m.pins} flightPaths={m.paths} height={220} showLegend={m.pins.length > 1}/>
+            ); })()}
           </div>
 
           <div className="card" style={{ display: "flex", flexDirection: "column", minHeight: 360, padding: 0 }}>

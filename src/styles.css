@@ -1337,6 +1337,22 @@ input, select, textarea { font-family: inherit; }
   opacity: 0.45;
   animation: dronePulse 2s ease-out infinite;
 }
+/* Stale DJI fix: keep the last-known position, but dim it and stop the pulse. */
+.map-drone.stale { opacity: 0.55; }
+.map-drone.stale .map-drone-pulse { animation: none; opacity: 0; }
+/* Heading wedge (DJI attitude_head, 0° = north), drawn behind the dot. */
+.map-drone-heading {
+  position: absolute; left: 50%; top: 50%; width: 0; height: 0;
+  margin: -17px 0 0 -5px; transform-origin: 5px 17px;
+  border-left: 5px solid transparent; border-right: 5px solid transparent;
+  border-bottom: 10px solid var(--c);
+}
+/* Controller (GGIS UAV Companion GPS): hollow rounded square. */
+.map-ctrl {
+  display: block; width: 12px; height: 12px; border-radius: 3px;
+  background: #fff; border: 2.5px solid var(--c);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
 @keyframes dronePulse {
   0% { width: 10px; height: 10px; opacity: 0.45; }
   100% { width: 42px; height: 42px; opacity: 0; }
