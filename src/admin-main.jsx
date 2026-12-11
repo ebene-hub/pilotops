@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 
 import { supabase, currentProfile } from "./api/supabase.js";
 import { bootstrap } from "./store.jsx";
+import { startActivityHeartbeat } from "./api/activity.js";
 
 import "./styles.css";
 
@@ -108,6 +109,8 @@ async function start() {
       <AdminApp />
     </ToastProvider>
   );
+
+  startActivityHeartbeat(session.user.id);
 
   supabase.auth.onAuthStateChange((_evt, s) => { if (!s) window.location.replace("/admin-login.html"); });
 }

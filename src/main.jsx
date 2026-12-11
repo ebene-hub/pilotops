@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { supabase } from "./api/supabase.js";
 import { deviceToken, deviceFingerprint, deviceLabelGuess } from "./api/device.js";
 import { bootstrap } from "./store.jsx";
+import { startActivityHeartbeat } from "./api/activity.js";
 
 // Global stylesheet (design tokens, layout, components, responsive + dark mode).
 import "./styles.css";
@@ -303,6 +304,8 @@ async function start() {
       <App />
     </ToastProvider>
   );
+
+  startActivityHeartbeat(session.user.id);
 
   // Keep the session honest: if the user signs out elsewhere, bounce to login.
   supabase.auth.onAuthStateChange((_evt, s) => { if (!s) window.location.replace("/login.html"); });

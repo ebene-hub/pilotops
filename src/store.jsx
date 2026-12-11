@@ -35,6 +35,8 @@ function mapProfile(p) {
     kycStatus: p.kyc_status || "verified", phone: p.phone || "",
     dob: p.dob || "", govId: p.gov_id || "", licenseClass: p.license_class || "",
     licenseExpiry: p.license_expiry || "", jobTitle: p.job_title || "",
+    lastActive: p.last_active ? new Date(p.last_active).getTime() : null,
+    joinedAt: p.created_at ? new Date(p.created_at).getTime() : null,
   };
 }
 function mapStation(s) { return { id: s.id, code: s.code, name: s.name, coords: s.coords, lat: s.lat, lng: s.lng }; }
@@ -269,7 +271,7 @@ export async function bootstrap() {
     primaryRole: p.role, status: p.status, license: p.license, hasCode: p.hasCode,
     kycStatus: p.kycStatus, phone: p.phone, dob: p.dob, govId: p.govId,
     licenseClass: p.licenseClass, licenseExpiry: p.licenseExpiry, jobTitle: p.jobTitle,
-    joinedAt: Date.now(), lastActive: Date.now(),
+    joinedAt: p.joinedAt, lastActive: p.lastActive,
   }));
   window.__poInvites = invitesRaw.map((i) => ({
     token: i.token, email: i.email, roles: i.roles || [],

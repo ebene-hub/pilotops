@@ -261,7 +261,7 @@ function MembersInvitesView() {
                           {m.kycStatus === "rejected" && <span className="badge badge-danger" title="KYC rejected"><span className="dot"/>KYC rejected</span>}
                         </div>
                       </td>
-                      <td className="muted" style={{ fontSize: 12 }}>{relativeTime(m.lastActive)}</td>
+                      <td className="muted" style={{ fontSize: 12 }}>{m.lastActive ? relativeTime(m.lastActive) : "Never"}</td>
                       <td style={{ position: "relative" }} onClick={e => e.stopPropagation()}>
                         <button className="btn btn-sm btn-ghost" onClick={() => setMenuFor(menuFor === m.id ? null : m.id)}><Icon name="more" size={14}/></button>
                         {menuFor === m.id && (
