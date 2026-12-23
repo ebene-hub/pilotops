@@ -39,6 +39,10 @@ function NotifyComposerView({ teamRoster, fieldConfig, onOpenStream }) {
   const myId = window.__poUser?.id || "";
   const draftKey = `po:mission-draft:${myId}`;
   const loadDraft = () => { try { return JSON.parse(localStorage.getItem(draftKey) || "null"); } catch { return null; } };
+  // Started from the Mission planner (0045): the plan is linked to the flight on launch.
+  const planKey = `po:mission-plan:${myId}`;
+  const [fromPlan, setFromPlan] = ncUseState(() => { try { return JSON.parse(localStorage.getItem(planKey) || "null"); } catch { return null; } });
+  const detachPlan = () => { try { localStorage.removeItem(planKey); } catch {} setFromPlan(null); };
 
   const [team, setTeam] = ncUseState(() => {
     const d = loadDraft();
@@ -77,6 +81,34 @@ function NotifyComposerView({ teamRoster, fieldConfig, onOpenStream }) {
   };
 
   const update = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  // Live readings for the checklist's weather items (0045): forecast at the
+  // selected station for the next take-off window, plus no-fly zones nearby.
+  const [pfLive, setPfLive] = ncUseState({});
+  ncUseEffect(() => {
+    const P = window.PoPlanning, st = (window.STATIONS || []).find(s => s.id === form.flightStation);
+    if (!P || st?.lat == null) { setPfLive({}); return; }
+    let live = true;
+    (async () => {
+      const startMs = Date.now(), dur = Number(form.durationMin) || 45;
+      const [fc, kps] = await Promise.allSettled([P.fetchForecast(st.lat, st.lng), P.fetchKp()]);
+      if (!live) return;
+      const out = {};
+      const wx = fc.status === "fulfilled" ? P.weatherFor(fc.value, startMs, dur) : null;
+      if (wx?.available) {
+        out["w-wind"] = { text: `${wx.windMs.toFixed(1)} m/s ${P.compass(wx.windDir)} · gust ${wx.gustMs.toFixed(1)} m/s at ${st.name}`, warn: wx.windMs >= 8 || wx.gustMs >= 11 };
+        if (wx.visibilityM != null) out["w-vis"] = { text: wx.visibilityM >= 10000 ? "10+ km" : `${(wx.visibilityM / 1000).toFixed(1)} km`, warn: wx.visibilityM < 5000 };
+        out["w-precip"] = { text: `${wx.summary} · ${wx.precipProb ?? 0}% chance of rain`, warn: wx.storm || wx.precipProb >= 30 };
+        out["w-temp"] = { text: `${Math.round(wx.tempMax)} °C`, warn: wx.tempMax >= 40 || wx.tempMin <= 0 };
+        if (wx.sunset) out["w-sunset"] = { text: `Sunset ${new Date(wx.sunset).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ends ~${new Date(startMs + dur * 60e3).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`, warn: wx.dark };
+      }
+      const kp = kps.status === "fulfilled" ? P.kpFor(kps.value, startMs, dur) : null;
+      const zones = P.zoneConflicts(window.NO_FLY_ZONES || [], { lat: st.lat, lng: st.lng, radiusM: 1000, startMs, durationMin: dur, altitudeM: Number(form.altitude) });
+      out["w-notam"] = { text: [zones.length ? zones.map(c => `${c.overlaps ? "inside" : c.gapM + " m from"} ${c.zone.kind} zone “${c.zone.name}”`).join(" · ") : "No org no-fly zones within 1 km", kp?.available ? `Kp ${kp.kp}` : null].filter(Boolean).join(" · "), warn: zones.some(c => c.overlaps) || kp?.kp >= 5 };
+      setPfLive(out);
+    })();
+    return () => { live = false; };
+  }, [form.flightStation, form.durationMin, form.altitude]);
 
   // Batteries flown on this mission (0043): each gets +1 cycle when the flight
   // completes. Defaults to the 2 highest-charge usable packs paired with the UAV.
@@ -220,6 +252,12 @@ function NotifyComposerView({ teamRoster, fieldConfig, onOpenStream }) {
 
     // The mission is live — clear the saved draft so it doesn't reappear.
     try { localStorage.removeItem(draftKey); } catch {}
+    // Mark the planned mission as flown and link it to this flight.
+    if (fromPlan?.id) {
+      const { error: le } = await supabase.rpc("link_plan_flight", { p_plan: fromPlan.id, p_flight: flight.id });
+      if (le) toast({ kind: "warn", title: "Mission started, plan not linked", msg: /CANCELLED/.test(le.message) ? `${fromPlan.code} was cancelled.` : /ALREADY_FLOWN/.test(le.message) ? `${fromPlan.code} is already linked to another flight.` : le.message });
+      detachPlan();
+    }
 
     // Refresh the global store so the new flight shows up everywhere.
     try { await refresh(); } catch {}
@@ -279,6 +317,12 @@ function NotifyComposerView({ teamRoster, fieldConfig, onOpenStream }) {
           </div>
           <h1 className="page-title" style={{ marginTop: 4 }}>Start a mission</h1>
           <div className="page-sub">Fill the mission details to begin · {flightId}</div>
+          {fromPlan && (
+            <div style={{ marginTop: 8, display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5, padding: "5px 10px", borderRadius: 8, background: "var(--accent-soft)", color: "var(--accent)" }}>
+              <Icon name="calendar" size={12}/> From planned mission <b className="mono">{fromPlan.code}</b> · {fromPlan.title}
+              <button className="btn btn-sm btn-ghost" style={{ height: 22, padding: "0 6px" }} onClick={detachPlan} title="Start this mission without linking it to the plan"><Icon name="x" size={11}/></button>
+            </div>
+          )}
         </div>
         <div className="page-actions">
           <button className="btn" onClick={saveDraft}><Icon name="doc" size={14}/> Save draft</button>
@@ -367,7 +411,8 @@ function NotifyComposerView({ teamRoster, fieldConfig, onOpenStream }) {
                 setState={setPreflightState}
                 signoff={preflightSignoff}
                 setSignoff={setPreflightSignoff}
-                pilotName={teamRoster.find(m => m.id === pilotRow?.memberId)?.name}/>
+                pilotName={teamRoster.find(m => m.id === pilotRow?.memberId)?.name}
+                liveData={pfLive}/>
             ) : (
               <div className="muted" style={{ fontSize: 13 }}>Pre-flight checklist unavailable.</div>
             )}

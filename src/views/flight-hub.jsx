@@ -51,6 +51,10 @@ function FlightHubView({ basemap, setBasemap, onStartFlight, onOpenStream, onEme
   }] : [];
   const canFly = !window.hasPerm || window.hasPerm("flight.create");
 
+  // No-fly zones (0045) currently in force, drawn under the live positions.
+  const zoneShapes = (window.NO_FLY_ZONES || [])
+    .filter((z) => (!z.activeFrom || Date.parse(z.activeFrom) <= Date.now()) && (!z.activeTo || Date.parse(z.activeTo) > Date.now()))
+    .map((z) => window.PoPlanning?.zoneShape(z)).filter(Boolean);
   return (
     <div className="main-content">
       <div className="page-head">
@@ -88,7 +92,7 @@ function FlightHubView({ basemap, setBasemap, onStartFlight, onOpenStream, onEme
               <button className="btn btn-sm btn-ghost" title="Expand map" onClick={() => setMapExpanded(true)}><Icon name="expand" size={13}/></button>
             </div>
           </div>
-          <MapCanvas basemap={basemap} pins={[...myPin, ...flightPins, ...stationPins]} flightPaths={flightPaths} height={420} onBasemapChange={setBasemap}/>
+          <MapCanvas basemap={basemap} pins={[...myPin, ...flightPins, ...stationPins]} flightPaths={flightPaths} shapes={zoneShapes} height={420} onBasemapChange={setBasemap}/>
         </div>
 
         {/* Pilots column */}
@@ -181,7 +185,7 @@ function FlightHubView({ basemap, setBasemap, onStartFlight, onOpenStream, onEme
       <Modal open={mapExpanded} onClose={() => setMapExpanded(false)} size="xl"
         title="Live operations map"
         subtitle={ACTIVE_FLIGHTS.length > 0 ? `${ACTIVE_FLIGHTS.length} active · ${STATIONS.length} stations` : "No active flights"}>
-        <MapCanvas basemap={basemap} pins={[...myPin, ...flightPins, ...stationPins]} flightPaths={flightPaths} height={560} onBasemapChange={setBasemap}/>
+        <MapCanvas basemap={basemap} pins={[...myPin, ...flightPins, ...stationPins]} flightPaths={flightPaths} shapes={zoneShapes} height={560} onBasemapChange={setBasemap}/>
       </Modal>
 
     </div>

@@ -22,6 +22,7 @@ function CommandPalette({ open, onClose, onNavigate }) {
   const navItems = ckUseMemo(() => [
     { kind: "Navigate", label: "Flight Hub",           id: "flight-hub", icon: "drone",  shortcut: "G F" },
     { kind: "Navigate", label: "Start mission",        id: "notify",     icon: "play",   shortcut: "G S" },
+    { kind: "Navigate", label: "Mission planner",      id: "planner",    icon: "calendar" },
     { kind: "Navigate", label: "Live stream",          id: "live",       icon: "video",  shortcut: "G L" },
     { kind: "Navigate", label: "Multi-screen ops",     id: "multi",      icon: "grid" },
     { kind: "Navigate", label: "Post-flight summary",  id: "summary",    icon: "mail" },

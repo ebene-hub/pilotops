@@ -255,7 +255,7 @@ function aaNotifLabel(n) { const p = n.payload || {};
   if (n.type === "lockout") return `Pilot locked out · ${p.pilot || ""}`;
   return n.type; }
 function aaNotifRt(ts) { const d = Date.now() - new Date(ts).getTime(); if (d < 60000) return "just now"; if (d < 3600000) return Math.floor(d / 60000) + "m ago"; if (d < 86400000) return Math.floor(d / 3600000) + "h ago"; return Math.floor(d / 86400000) + "d ago"; }
-function aaNotifIcon(t) { if (t === "maintenance_due") return "wrench"; if (t === "battery_cycles") return "battery"; if (t === "document_expiry") return "doc"; return t === "lockout" ? "shield" : t === "emergency" || t === "incident" ? "warn" : t === "summary" || t === "invite" ? "mail" : "drone"; }
+function aaNotifIcon(t) { if (t === "maintenance_due") return "wrench"; if (t === "battery_cycles") return "battery"; if (t === "document_expiry") return "doc"; if (t === "mission_upcoming") return "calendar"; return t === "lockout" ? "shield" : t === "emergency" || t === "incident" ? "warn" : t === "summary" || t === "invite" ? "mail" : "drone"; }
 
 function AdminNotificationsBell() {
   const [open, setOpen] = aaAppUseState(false);

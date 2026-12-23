@@ -190,13 +190,14 @@ Applied in order under `supabase/migrations/`. Highlights:
 | 0040 | **seed_org_config → service_role** — the gateway calls `seed_org_config` when provisioning orgs/pilots via `/platform/*` |
 | 0041 | **org-scoped member RPCs** — `set_member_admin` / `set_member_roles` restricted to the caller's org (were cross-tenant; roles matched by name across all orgs). Also deletes existing cross-org `member_roles` links |
 | 0042 | **drone telemetry** — `flights.drone_lat/drone_lng/telemetry/telemetry_at`, written by the gateway from DJI FlightHub 2 while a flight is live (see §7.7) |
+| 0045 | **mission planning (phase 3)** — `mission_plans` (ops calendar, risk score + answers + weather snapshot), `no_fly_zones` (circle/polygon, altitude band, active window; admins manage), `link_plan_flight()`, `run_compliance_alerts()` adds a 24 h mission reminder (see §7.10) |
 | 0044 | **log import (phase 2)** — `flight_track.entry_id` (tracks on manual logbook entries), entry track/stat columns, shared `track_stats()` (rollup now uses it), `import_entry_track()` + `count_entry_on_aircraft()` RPCs (see §7.9) |
 | 0043 | **logbook & compliance phase 1** — `flight_track` + track trigger, completion rollup (flight stats, aircraft hours/`flight_count`, battery cycles via `flights.battery_ids`), maintenance rules + `maintenance_log` + `complete_maintenance()`, `currencies` document fields + pilot self-manage policy, deduped alerts (`notifications.dedupe_key`) + `run_compliance_alerts()` (see §7.8) |
 
 > **Pending live-DB migrations checklist.** These aren't obvious from the app code
 > (the policies/functions live only in the migration files). On any DB — especially a
 > fresh Supabase project — confirm **0033** (org isolation), **0034** (logbook attach),
-> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping), **0042** (drone telemetry), **0043** (logbook & compliance), **0044** (log import) have been applied.
+> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping), **0042** (drone telemetry), **0043** (logbook & compliance), **0044** (log import), **0045** (mission planning) have been applied.
 > `cloud-bootstrap.sql` bundles the base schema; the later migrations (0026+) must be
 > applied after if not included.
 
@@ -513,9 +514,9 @@ task-state / doc-bucket / battery-state. The gateway calls `run_compliance_alert
 (service_role only) on start + hourly: documents at 30 d, 7 d, expired; maintenance by
 date/hours/flights. Bell labels: `complianceNotif()` in `src/api/notif-read.js`.
 
-**Phase 2:** shipped — see §7.9. **Phase 3–4 (planned):** planned missions + ops calendar; scored risk assessment; live weather/Kp + per-org
-no-fly zones; NCAA-style PDF logbooks. **Decision 2026-12-23:** Phase 3 ships **without**
-an admin approval step or supervisor sign-off for now.
+**Phase 2:** shipped — see §7.9. **Phase 3:** built — see §7.10. **Phase 4 (planned):** NCAA-style PDF
+logbooks. **Decision 2026-12-23:** Phase 3 ships **without** an admin approval step or supervisor
+sign-off for now.
 
 ---
 
@@ -550,6 +551,37 @@ Replay uses the same `FlightTrackModal` (`entryId` instead of `flightId`).
 **DB.** `import_entry_track(entry, points, source, meta, started_at)` — owner or org admin;
 replaces any previous track; clock-less logs are anchored on the entry's start time;
 stats via shared `track_stats()`.
+
+## 7.10 Mission planning — Phase 3 (0045)
+
+New page **Operations → Mission planner** (`src/views/mission-planner.jsx`; logic in `src/api/planning.js`).
+
+- **Calendar** (month view): planned missions coloured by risk level; optional maintenance due dates
+  and document expiries. Click a day to plan there. **Upcoming** list. **No-fly zones** tab.
+- **Plan a mission**: title, purpose, area, date/time, duration, altitude, pilot, aircraft, crew,
+  station / site (click map) + operating radius, night / BVLOS. Live checks for the window:
+  - **Forecast** — Open-Meteo (free, no key, 16 days): wind 10 m / 80 m + gusts, rain %, temp,
+    visibility, sunrise/sunset (auto-ticks *Night* when the window leaves daylight).
+  - **Kp** — NOAA SWPC planetary K-index (observed + 3-day forecast).
+  - **No-fly zones** — overlap / within 1 km, respecting the zone's altitude band and active window.
+  - **Clashes** — same pilot, crew or aircraft in an overlapping planned window.
+  - **Risk score** = auto factors (wind ≥ 8 / 12 m/s, storm, rain, visibility, dark-but-not-night,
+    Kp ≥ 4/5/7, night, BVLOS, > 120 m, zones, expired pilot document, aircraft maintenance) +
+    7 site-hazard questions. Low ≤ 4 · Medium 5–9 · High ≥ 10. **Informational only** — no approval,
+    no sign-off, never blocks launch (decision 2026-12-23).
+- **Plan detail**: live re-forecast while upcoming ("Save updated assessment" when the score moves),
+  stored snapshot after. **Start mission** (assigned pilot only) prefills the Start-mission draft
+  (localStorage `po:mission-draft:<uid>` + `po:mission-plan:<uid>`); on launch the composer calls
+  `link_plan_flight()` → plan becomes *Flown* and links to the flight.
+- **Zones** (admins): circle or polygon drawn on the map, type prohibited / restricted / caution,
+  optional floor/ceiling and active window. Drawn on the Flight Hub maps too.
+- **Pre-flight checklist** (embedded in Start mission): weather items now show the **live forecast
+  for the selected station** + nearby zones and Kp; the template's invented sample readings
+  ("LAANC approved", "8 kt SE"…) are no longer shown.
+- **Reminder**: the hourly sweep posts a `mission_upcoming` bell notice 24 h before each planned
+  mission (once per plan / time).
+- Permissions (RLS): any member can plan; the planner, the assigned pilot or an admin can edit,
+  cancel or delete. Zones: everyone reads, admins write.
 
 ---
 
@@ -616,6 +648,7 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 | Hand fresh `dist` to web team for pilothub | **`pilotops-dist-20261223-logimport.zip` ready** (built from `f7e909f`: everything above incl. Logbook Phase 1 + Phase 2 flight-log import and the *Upload a flight log / Enter manually* chooser). Give with `DEPLOY-STATIC.md`. Backend (0043 + 0044 + gateway) is already live, so no separate DB step. ⚠ Not the plain `pilotops-dist-20261223.zip` (from `84efe9f`, predates Phase 2) — `build-dist.sh` names by date, so a same-day rebuild was renamed by hand. |
 | Live drone tracking & telemetry (DJI FlightHub 2) + CARTO basemaps — see §7.7 | **Shipped 2026-12-11.** Migration **0042** applied; gateway redeployed with DJI env; `VITE_CARTO_API_KEY` set in Vercel (Config) — maps verified working. **To do:** enter DJI SNs in the Aircraft registry; verify telemetry field mapping on the first live flight (check `dji device_state keys` in the gateway log); restrict the CARTO key by referrer. |
 | Logbook & compliance Phase 1 (0043) — see §7.8 | **Deployed 2026-12-23.** Migration **0043** applied to the live DB; `stream-gateway` redeployed (`84efe9f`, hourly `run_compliance_alerts` confirmed running); frontend live on vercel; pilothub pending the `20261223` dist handoff. **To verify on the first live FlightHub flight:** aircraft serial = drone SN, `flight_track` fills, the completed flight shows distance + track, selected batteries gain a cycle. |
+| Mission planning Phase 3 (0045) — see §7.10 | **Deployed 2026-12-23.** Migration **0045** applied to the live DB; frontend pushed (vercel). No gateway rebuild needed (its hourly `run_compliance_alerts` call picks up the new reminder). **To do:** re-hand pilothub a fresh dist (`20261223-logimport` predates Phase 3). Browser needs outbound access to `api.open-meteo.com` and `services.swpc.noaa.gov`. |
 | Flight-log import Phase 2 (0044) — see §7.9 | **Deployed 2026-12-23.** Migration **0044** applied to the live DB; frontend pushed (vercel). No gateway change. Pilothub: `20261223-logimport` dist ready (row above). **To do:** try a real Airdata / PhantomHelp CSV and an ArduPilot text `.log` (tested only with synthetic CSVs / no text-log sample). |
 | `*.vercel.app` unreachable on some networks | Seen 2026-12-11 on a `105.117.x` network (Vercel edge IPs time out; site fine elsewhere). A custom domain (e.g. `ops.ggis.africa`) on Vercel would avoid it. |
 | Member ops & tenant hardening (2026-12-11) — see §4 | **Shipped.** Migrations **0040 + 0041** applied to live DB; gateway + Caddy redeployed on the stream server; frontend pushed (`92a4ca3`). |
@@ -642,6 +675,9 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 - **Gateway:** `services/stream-gateway/index.mjs` — auth, recordings, all
   outbound email (`/send-invite`, `/auth-email-hook`, `/send-summary`, `/send-test-email`),
   and the DJI FlightHub 2 telemetry poller (`pollDjiTelemetry`, `normalizeDjiState`).
+- **Mission planning (0045):** `src/api/planning.js` (forecast, Kp, zone geometry, risk),
+  `src/views/mission-planner.jsx` (calendar, plan / detail / zone modals); `shapes` prop on
+  `MapCanvas` (`src/shared.jsx`); plan link in `src/views/notify-composer.jsx`.
 - **Log import (0044):** `src/api/flightlog.js` (parsers), `src/api/flightlog-worker.js`,
   `src/api/flightlog-client.js`; `LogImportCard` / `EntryLogActions` in `src/views/logbook.jsx`.
 - **Logbook & compliance (0043):** `src/views/flight-track.jsx` (track replay/GPX),

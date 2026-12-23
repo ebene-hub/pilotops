@@ -30,6 +30,8 @@ import "./views/live-video.jsx";
 import "./views/multi-screen.jsx";
 import "./views/summary-email.jsx";
 import "./api/flightlog-client.js";
+import "./api/planning.js";
+import "./views/mission-planner.jsx";
 import "./views/flight-track.jsx";
 import "./views/maintenance.jsx";
 import "./views/fleet.jsx";

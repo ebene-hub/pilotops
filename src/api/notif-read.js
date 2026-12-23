@@ -50,6 +50,11 @@ export function complianceNotif(n) {
     return { icon: "battery", urgent: p.state === "eol",
       label: `Battery ${p.battery || ""} ${p.state === "eol" ? "reached its cycle limit" : "nearing its cycle limit"} · ${p.cycles}/${p.rating}` };
   }
+  if (n.type === "mission_upcoming") {
+    const when = p.start ? new Date(p.start).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
+    return { icon: "calendar", urgent: p.risk_level === "high",
+      label: `Mission ${p.code || ""} · ${p.title || ""} — ${when}${p.pilot ? ` · ${p.pilot}` : ""}${p.risk_level === "high" ? " · high risk" : ""}` };
+  }
   if (n.type === "document_expiry") {
     const who = p.pilot ? ` (${p.pilot})` : "";
     return { icon: "doc", urgent: p.bucket === "expired",

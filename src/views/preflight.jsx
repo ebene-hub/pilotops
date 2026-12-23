@@ -92,7 +92,10 @@ function preflightStats(state) {
 }
 
 /* ---------- Embedded compact checklist (used inside Start Mission page) ---------- */
-function EmbeddedPreflightChecklist({ state, setState, signoff, setSignoff, pilotName }) {
+// liveData: { itemId: "reading" } — real values (e.g. the forecast) shown under an
+// item. The template's sample readings are NOT shown in the embedded checklist,
+// so the pilot never sees invented figures.
+function EmbeddedPreflightChecklist({ state, setState, signoff, setSignoff, pilotName, liveData = {} }) {
   const [openSection, setOpenSection] = pfUseState("aircraft");
   const stats = preflightStats(state);
   const completionPct = (stats.completed / stats.total) * 100;
@@ -196,9 +199,9 @@ function EmbeddedPreflightChecklist({ state, setState, signoff, setSignoff, pilo
                           <div style={{ fontSize: 12.5, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                             {item.label}
                             {item.critical && <span style={{ fontSize: 9, fontWeight: 700, color: "var(--danger)", letterSpacing: "0.05em" }}>CRITICAL</span>}
-                            {item.auto && <span style={{ fontSize: 9, fontWeight: 700, color: "var(--success)", letterSpacing: "0.05em" }}>AUTO</span>}
+                            {liveData[item.id] && <span style={{ fontSize: 9, fontWeight: 700, color: "var(--success)", letterSpacing: "0.05em" }}>LIVE</span>}
                           </div>
-                          {item.data && <div className="mono" style={{ fontSize: 10.5, color: "var(--text-3)", marginTop: 2 }}>{item.data}</div>}
+                          {liveData[item.id] && <div className="mono" style={{ fontSize: 10.5, color: liveData[item.id].warn ? "var(--warning)" : "var(--text-3)", marginTop: 2 }}>{liveData[item.id].text}</div>}
                         </div>
                         <div style={{ display: "flex", gap: 3, flexShrink: 0 }}>
                           <CheckBtn label="Pass" tone="success" icon="check" active={v === "pass"} onClick={() => setItem(item.id, "pass")}/>

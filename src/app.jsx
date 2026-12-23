@@ -9,6 +9,7 @@ const NAV = [
   { group: "Operations", items: [
     { id: "flight-hub", label: "Flight Hub", icon: "drone" },
     { id: "notify", label: "Start mission", icon: "play", perm: "flight.create" },
+    { id: "planner", label: "Mission planner", icon: "calendar" },
     { id: "live", label: "Live stream", icon: "video" },
     { id: "multi", label: "Multi-screen ops", icon: "grid" },
     { id: "summary", label: "Post-flight summary", icon: "mail" },
@@ -40,6 +41,7 @@ function navWithBadges() {
 const TITLES = {
   "flight-hub": ["Operations", "Flight Hub"],
   "notify": ["Operations", "Start mission"],
+  "planner": ["Operations", "Mission planner"],
   "live": ["Operations", "Live stream"],
   "multi": ["Operations", "Multi-screen ops"],
   "summary": ["Operations", "Post-flight summary"],
@@ -71,6 +73,8 @@ function App() {
 
   // Close mobile nav when route changes
   appUseEffect(() => { setMobileNavOpen(false); }, [view]);
+  // Let views hand off to another view (e.g. a planned mission → Start mission).
+  appUseEffect(() => { window.__poNavigate = setView; return () => { if (window.__poNavigate === setView) delete window.__poNavigate; }; }, []);
 
   // Track narrow viewport for responsive UI affordances
   const [isNarrow, setIsNarrow] = appUseState(typeof window !== "undefined" && window.innerWidth < 900);
@@ -289,7 +293,7 @@ function notifLabel(n) { const p = n.payload || {};
   if (n.type === "lockout") return `Pilot locked out · ${p.pilot || ""}`;
   return n.type; }
 function notifRelTime(ts) { const d = Date.now() - new Date(ts).getTime(); if (d < 60000) return "just now"; if (d < 3600000) return Math.floor(d / 60000) + "m ago"; if (d < 86400000) return Math.floor(d / 3600000) + "h ago"; return Math.floor(d / 86400000) + "d ago"; }
-function notifIcon(t) { if (t === "maintenance_due") return "wrench"; if (t === "battery_cycles") return "battery"; if (t === "document_expiry") return "doc"; return t === "emergency" || t === "incident" ? "warn" : t === "summary" ? "mail" : t === "invite" ? "mail" : "drone"; }
+function notifIcon(t) { if (t === "maintenance_due") return "wrench"; if (t === "battery_cycles") return "battery"; if (t === "document_expiry") return "doc"; if (t === "mission_upcoming") return "calendar"; return t === "emergency" || t === "incident" ? "warn" : t === "summary" ? "mail" : t === "invite" ? "mail" : "drone"; }
 
 function NotificationDropdown({ items, onMarkRead, onClear }) {
   const visible = visibleNotifs(items);
@@ -449,6 +453,7 @@ function ViewRenderer({ view, basemap, setBasemap, activeFlight, onStartFlight, 
   switch (view) {
     case "flight-hub": return <FlightHubView basemap={basemap} setBasemap={setBasemap} onStartFlight={onStartFlight} onOpenStream={onOpenStream} onEmergencyLaunched={onEmergencyLaunched}/>;
     case "notify":     return <NotifyComposerView teamRoster={teamRoster} fieldConfig={fieldConfig} onOpenStream={onOpenStream}/>;
+    case "planner":    return <MissionPlannerView basemap={basemap === "dark" || basemap === "carto" ? "satellite" : basemap}/>;
     case "live":       return <LiveStreamView flight={activeFlight} basemap={basemap} setBasemap={setBasemap} onEndFlight={onEndFlight}/>;
     case "multi":      return <MultiScreenView basemap={basemap} onFocus={onFocus}/>;
     case "summary":    return <SummaryEmailView flight={activeFlight}/>;

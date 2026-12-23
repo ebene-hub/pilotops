@@ -111,6 +111,7 @@ export async function bootstrap() {
     profilesRaw, stations, aircraftRaw, batteriesRaw, maintenanceRaw, stakeholdersRaw,
     flightsRaw, incidentsRaw, reportsRaw, logbookRaw, currenciesRaw, mediaRaw,
     sectorsRaw, coverageRaw, purposesRaw, fieldCfgRaw, rolesRaw, mxLogRaw,
+    plansRaw, zonesRaw,
   ] = await Promise.all([
     safe(supabase.from("profiles").select(`${PROFILE_COLS}, member_roles(roles(name))`), []),
     safe(supabase.from("stations").select("*").order("name"), []),
@@ -130,6 +131,9 @@ export async function bootstrap() {
     safe(supabase.from("form_field_config").select("*"), []),
     safe(supabase.from("roles").select("*").order("name"), []),
     safe(supabase.from("maintenance_log").select("*").order("done_at", { ascending: false }).limit(300), []),
+    // Mission planning (0045) — recent past + all future plans.
+    safe(supabase.from("mission_plans").select("*").gte("planned_start", new Date(Date.now() - 120 * 86400e3).toISOString()).order("planned_start"), []),
+    safe(supabase.from("no_fly_zones").select("*").order("name"), []),
   ]);
 
   // Crew rosters for currently-live flights (to prevent double-booking crew).
@@ -291,6 +295,24 @@ export async function bootstrap() {
       aircraft: aircraftByDbId[l.aircraft_id]?.id || "—", task: l.task, doneAt: l.done_at,
       doneBy: pilotNameById[l.done_by] || "—", hoursAt: l.hours_at != null ? Number(l.hours_at) : null,
       flightsAt: l.flights_at, notes: l.notes || "",
+    })),
+    MISSION_PLANS: plansRaw.map((m) => ({
+      id: m.id, code: m.code, title: m.title, purpose: m.purpose || "", area: m.area || "",
+      start: m.planned_start, durationMin: m.duration_min, end: new Date(new Date(m.planned_start).getTime() + m.duration_min * 60000).toISOString(),
+      pilotId: m.pilot_id, pilotName: pilotNameById[m.pilot_id] || "—",
+      aircraftDbId: m.aircraft_id, aircraft: aircraftByDbId[m.aircraft_id]?.id || "—",
+      crewIds: m.crew_ids || [], stationId: m.station_id,
+      lat: m.site_lat, lng: m.site_lng, radiusM: m.radius_m != null ? Number(m.radius_m) : null,
+      altitudeM: m.altitude_m != null ? Number(m.altitude_m) : null, night: !!m.night, bvlos: !!m.bvlos,
+      status: m.status, flightId: m.flight_id, flightCode: m.flight_id ? (flightCodeById[m.flight_id] || null) : null,
+      risk: m.risk || {}, riskScore: m.risk_score, riskLevel: m.risk_level, weather: m.weather || null,
+      notes: m.notes || "", createdBy: m.created_by, createdByName: pilotNameById[m.created_by] || "—", updatedAt: m.updated_at,
+    })),
+    NO_FLY_ZONES: zonesRaw.map((z) => ({
+      id: z.id, name: z.name, kind: z.kind, shape: z.shape,
+      centerLat: z.center_lat, centerLng: z.center_lng, radiusM: z.radius_m != null ? Number(z.radius_m) : null,
+      polygon: z.polygon || null, floorM: z.floor_m != null ? Number(z.floor_m) : null, ceilingM: z.ceiling_m != null ? Number(z.ceiling_m) : null,
+      activeFrom: z.active_from, activeTo: z.active_to, notes: z.notes || "",
     })),
     STAKEHOLDERS: stakeholdersRaw.map((s) => ({ id: s.id, name: s.name, email: s.email, role: s.role, notify: s.notify || [], avatar: s.avatar || colorFor(s.id) })),
     ACTIVE_FLIGHTS: activeFlights,

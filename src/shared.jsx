@@ -56,6 +56,7 @@ const icons = {
   expand: <><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></>,
   collapse: <><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></>,
   clock: <><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></>,
+  calendar: <><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></>,
   signal: <><path d="M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16"/></>,
   battery: <><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 11v2"/><rect x="4" y="9" width="11" height="6" fill="currentColor" stroke="none"/></>,
   altitude: <><path d="M12 22V2M5 9l7-7 7 7M5 15l7 7 7-7"/></>,
@@ -397,7 +398,10 @@ function resolveColor(c) {
   return c || "#2563eb";
 }
 
-function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false, flightPaths = [], height = 380, showLegend = true, children, onBasemapChange, onPick, fitSig, fitMaxZoom = 14 }) {
+// shapes (0045): no-fly zones / operating areas —
+//   { type: "circle", lat, lng, radius, color, label, dashed, fit }
+//   { type: "polygon", latlngs: [[lat,lng],…], color, label, dashed, fit }
+function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false, flightPaths = [], shapes = [], height = 380, showLegend = true, children, onBasemapChange, onPick, fitSig, fitMaxZoom = 14 }) {
   const elRef = useRef(null);
   const mapRef = useRef(null);
   const tileRef = useRef(null);
@@ -453,6 +457,23 @@ function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false
       });
     }
 
+    (shapes || []).forEach(sh => {
+      const color = resolveColor(sh.color || "#dc2626");
+      const style = { color, weight: sh.weight || 1.5, fillColor: color, fillOpacity: sh.fillOpacity ?? 0.12, dashArray: sh.dashed ? "5 4" : null, interactive: !!sh.label };
+      let layer = null;
+      if (sh.type === "circle" && sh.lat != null && sh.lng != null && sh.radius > 0) {
+        layer = L.circle([sh.lat, sh.lng], { ...style, radius: sh.radius });
+        if (sh.fit) { const dLat = sh.radius / 111320, dLng = sh.radius / (111320 * Math.cos(sh.lat * Math.PI / 180) || 1); bounds.push([sh.lat - dLat, sh.lng - dLng], [sh.lat + dLat, sh.lng + dLng]); }
+      } else if (sh.type === "polygon" && Array.isArray(sh.latlngs) && sh.latlngs.length >= 2) {
+        layer = sh.latlngs.length >= 3 ? L.polygon(sh.latlngs, style) : L.polyline(sh.latlngs, style);
+        if (sh.fit) sh.latlngs.forEach(ll => bounds.push(ll));
+      }
+      if (layer) {
+        if (sh.label) layer.bindTooltip(sh.label, { sticky: true });
+        layer.addTo(grp);
+      }
+    });
+
     (flightPaths || []).forEach(fp => {
       if (Array.isArray(fp.latlngs)) {
         // fp.dashed === false → solid (recorded tracks); fp.fit → include in auto-fit.
@@ -492,7 +513,7 @@ function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false
       if (bounds.length >= 2) map.fitBounds(bounds, { padding: [40, 40], maxZoom: fitMaxZoom });
       else if (bounds.length === 1) map.setView(bounds[0], 13);
     }
-  }, [pins, hotspots, heatmap, flightPaths]);
+  }, [pins, hotspots, heatmap, flightPaths, shapes]);
 
   return (
     <div className="map-wrap" style={{ height }}>
