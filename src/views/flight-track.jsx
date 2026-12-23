@@ -50,7 +50,7 @@ function AltitudeProfile({ pts, idx, onSeek }) {
   );
 }
 
-function FlightTrackModal({ flightId, title, subtitle, onClose }) {
+function FlightTrackModal({ flightId, entryId, title, subtitle, onClose }) {
   const [pts, setPts] = ftUseState(null);
   const [flight, setFlight] = ftUseState(null);
   const [err, setErr] = ftUseState("");
@@ -65,17 +65,22 @@ function FlightTrackModal({ flightId, title, subtitle, onClose }) {
     let dead = false;
     (async () => {
       const sb = window.__supabase;
+      // A live flight's track (0043) or an imported log on a logbook entry (0044).
       const [tr, fl] = await Promise.all([
-        sb.from("flight_track").select("t,lat,lng,alt,speed,heading,battery").eq("flight_id", flightId).order("t").limit(20000),
-        sb.from("flights").select("code,area,started_at,ended_at,distance_m,max_alt_m,max_home_m,track_points,launch_lat,launch_lng").eq("id", flightId).single(),
+        sb.from("flight_track").select("t,lat,lng,alt,speed,heading,battery").eq(entryId ? "entry_id" : "flight_id", entryId || flightId).order("t").limit(20000),
+        entryId
+          ? sb.from("logbook_entries").select("notes,started_at,duration_min,distance_m,max_alt_m,max_home_m,track_points,track_source").eq("id", entryId).single()
+          : sb.from("flights").select("code,area,started_at,ended_at,distance_m,max_alt_m,max_home_m,track_points,launch_lat,launch_lng").eq("id", flightId).single(),
       ]);
       if (dead) return;
       if (tr.error) { setErr(tr.error.message); setPts([]); return; }
       setPts((tr.data || []).map((p) => ({ ...p, t: new Date(p.t).getTime() })));
-      setFlight(fl.data || null);
+      const f = fl.data || null;
+      // Normalise the entry shape onto the flight fields the modal reads.
+      setFlight(f && entryId ? { ...f, area: f.notes, ended_at: f.started_at && f.duration_min ? new Date(new Date(f.started_at).getTime() + f.duration_min * 60000).toISOString() : null } : f);
     })();
     return () => { dead = true; };
-  }, [flightId]);
+  }, [flightId, entryId]);
 
   // Replay: a virtual clock advancing at real time × speed.
   const idxRef = ftUseRef(0); idxRef.current = idx;
@@ -113,7 +118,7 @@ function FlightTrackModal({ flightId, title, subtitle, onClose }) {
 
   function exportGPX() {
     if (!pts?.length) return;
-    const name = flight?.code || title || "flight";
+    const name = (flight?.code || title || "flight").replace(/[^\w.\-]+/g, "_");
     const url = URL.createObjectURL(new Blob([toGPX(name, pts)], { type: "application/gpx+xml" }));
     const a = document.createElement("a"); a.href = url; a.download = `${name}.gpx`;
     document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
@@ -129,7 +134,7 @@ function FlightTrackModal({ flightId, title, subtitle, onClose }) {
   ];
 
   return (
-    <Modal open onClose={onClose} title={title || flight?.code || "Flight track"} subtitle={subtitle || flight?.area || ""} icon="pin" size="lg"
+    <Modal open onClose={onClose} title={title || flight?.code || "Flight track"} subtitle={[subtitle || flight?.area || "", flight?.track_source].filter(Boolean).join(" · ")} icon="pin" size="lg"
            footer={<>
              <button className="btn" onClick={onClose}>Close</button>
              <button className="btn" disabled={!pts?.length} onClick={exportGPX}><Icon name="download" size={14}/> Export GPX</button>
@@ -150,13 +155,13 @@ function FlightTrackModal({ flightId, title, subtitle, onClose }) {
           <Icon name="pin" size={22} style={{ color: "var(--text-3)" }}/>
           <div style={{ fontWeight: 600, marginTop: 8 }}>No recorded track for this flight</div>
           <div className="muted" style={{ fontSize: 12.5, marginTop: 4, lineHeight: 1.5 }}>
-            {err || "Tracks are recorded automatically from DJI FlightHub 2 while a mission is live. The aircraft's serial number must match the drone's SN in FlightHub."}
+            {err || (entryId ? "Import a flight log onto this entry to see its track." : "Tracks are recorded automatically from DJI FlightHub 2 while a mission is live. The aircraft's serial number must match the drone's SN in FlightHub.")}
           </div>
         </div>
       ) : (
         <>
           <MapCanvas basemap={basemap} onBasemapChange={setBasemap} pins={pins} flightPaths={flightPaths} height={360}
-                     showLegend={false} fitSig={`track:${flightId}:${pts.length}`} fitMaxZoom={18}/>
+                     showLegend={false} fitSig={`track:${entryId || flightId}:${pts.length}`} fitMaxZoom={18}/>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10 }}>
             <button className="btn btn-sm btn-primary" onClick={() => { if (idx >= pts.length - 1) setIdx(0); setPlaying((p) => !p); }} style={{ minWidth: 78 }}>
               <Icon name={playing ? "pause" : "play"} size={12}/> {playing ? "Pause" : "Replay"}

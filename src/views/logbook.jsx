@@ -1,6 +1,6 @@
 import React from "react";
 // Pilot Ops — Pilot logbook & currency tracking
-const { useState: lbUseState, useMemo: lbUseMemo } = React;
+const { useState: lbUseState, useMemo: lbUseMemo, useEffect: lbUseEffect } = React;
 
 // Logbook entries & currencies are loaded from the DB by the store (bare
 // LOGBOOK_ENTRIES / CURRENCIES resolve to those real globals at render). They
@@ -9,8 +9,11 @@ const ACHIEVEMENTS = [];
 
 // Raw flight-controller logs a pilot can attach to a manual entry — for flights
 // flown from another controller Pilot Ops never auto-logged. Stored in the
-// private `media` bucket; the entry row references it (migration 0034).
-const LOG_EXT = [".bin", ".log", ".tlog", ".ulg"]; // ArduPilot .bin/.log, MAVLink .tlog, PX4 .ulg
+// private `media` bucket; the entry row references it (migration 0034). Since
+// 0044 the browser also parses it (src/api/flightlog.js) to auto-fill the entry
+// and import its GPS track. (.txt is accepted only to explain DJI encryption.)
+const LOG_EXT = [".bin", ".log", ".tlog", ".ulg", ".csv", ".gpx", ".txt"];
+const LOG_HINT = "ArduPilot .bin/.log · PX4 .ulg · MAVLink .tlog · DJI CSV · GPX";
 const LOG_MAX_MB = 60;
 const fmtDistLb = (m) => (m == null ? "—" : m >= 1000 ? (m / 1000).toFixed(1) + " km" : Math.round(m) + " m");
 const fmtSize = (b) => (!b ? "" : b < 1e6 ? (b / 1e3).toFixed(0) + " KB" : (b / 1e6).toFixed(1) + " MB");
@@ -38,9 +41,46 @@ function LogbookView({ accent }) {
   }));
   const [logFile, setLogFile] = lbUseState(null);
   const [uploading, setUploading] = lbUseState(false);
+  // Parsed log (0044): { format, points, stats, startTime, durationS, meta, warnings, absoluteTime }
+  const [parsed, setParsed] = lbUseState(null);
+  const [parsing, setParsing] = lbUseState(false);
+  const [parseErr, setParseErr] = lbUseState("");
+  const [countOnAc, setCountOnAc] = lbUseState(true);
   const toast = useToast();
   const setF = (k, v) => setForm((p) => ({ ...p, [k]: v }));
-  const closeAdd = () => { if (!uploading) { setAddOpen(false); setLogFile(null); } };
+  const clearLog = () => { setLogFile(null); setParsed(null); setParseErr(""); setParsing(false); };
+  const closeAdd = () => { if (!uploading) { setAddOpen(false); clearLog(); } };
+
+  // Keep the table in sync after store refreshes (imports, counts, edits).
+  lbUseEffect(() => {
+    const h = () => setEntries(window.LOGBOOK_ENTRIES || []);
+    window.addEventListener("po:data", h);
+    return () => window.removeEventListener("po:data", h);
+  }, []);
+
+  // Read the chosen log in a worker and auto-fill date / time / duration / night.
+  async function pickLog(file) {
+    setLogFile(file); setParsed(null); setParseErr("");
+    if (file.size > LOG_MAX_MB * 1e6) { setParseErr(`Logs must be under ${LOG_MAX_MB} MB.`); return; }
+    setParsing(true);
+    try {
+      const r = await window.parseLogFile(file);
+      setParsed(r);
+      const dur = Math.max(1, Math.round(r.durationS / 60));
+      setForm((p) => {
+        const next = { ...p, duration: dur, ldgs: p.ldgs || 1 };
+        if (r.absoluteTime && r.startTime) {
+          const d = new Date(r.startTime), pad = (n) => String(n).padStart(2, "0");
+          next.date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          next.time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+          next.night = d.getHours() < 6 || d.getHours() >= 18 ? dur : 0;   // same rule as auto-logged flights
+        }
+        if (!p.notes && r.meta?.firmware) next.notes = r.meta.firmware;
+        return next;
+      });
+    } catch (e) { setParseErr(e.message); }
+    setParsing(false);
+  }
 
   // Per-pilot filter — defaults to the signed-in pilot if they have entries.
   const pilots = lbUseMemo(() => [...new Set(entries.map(e => e.pilotName).filter(Boolean))].sort(), [entries]);
@@ -130,6 +170,7 @@ function LogbookView({ accent }) {
 
     // Optionally attach a raw flight-controller log (.bin etc.) to this entry.
     let logPath = null, logName = null, logSize = null;
+    if (parsing) { toast({ kind: "info", title: "Still reading the log", msg: "Give it a moment and save again." }); return; }
     if (logFile) {
       if (!LOG_EXT.some((x) => logFile.name.toLowerCase().endsWith(x))) {
         toast({ kind: "warn", title: "Unsupported file", msg: `Upload a flight log (${LOG_EXT.join(", ")}).` }); return;
@@ -146,27 +187,35 @@ function LogbookView({ accent }) {
     }
 
     const night = Number(form.night) > 0, bvlos = Number(form.bvlos) > 0;
+    const ac = (window.AIRCRAFT || []).find((a) => a.id === form.aircraft);
+    const startedISO = form.date && form.time ? new Date(`${form.date}T${form.time}`).toISOString() : null;
+    if (!logPath) setUploading(true);
     const { data, error } = await sb.from("logbook_entries").insert({
-      pilot_id: uid, date: form.date, aircraft_type: form.aircraft, conditions: "Manual",
+      pilot_id: uid, date: form.date, aircraft_type: form.aircraft, conditions: parsed ? "Log import" : "Manual",
       duration_min: dur, night, bvlos, notes: form.area || form.notes || null,
-      log_path: logPath, log_name: logName, log_size: logSize,
+      log_path: logPath, log_name: logName, log_size: logSize, started_at: startedISO,
     }).select().single();
-    setUploading(false);
     if (error) {
+      setUploading(false);
       if (logPath) sb.storage.from("media").remove([logPath]).catch(() => {}); // don't orphan the file
       toast({ kind: "warn", title: "Save failed", msg: error.message }); return;
     }
 
-    setEntries(prev => [{
-      id: data.id, flightCode: "—", flightId: null, pilotId: uid, pilotName: window.__poUser?.name || "—",
-      date: form.date, time: form.time || "", aircraft: form.aircraft, model: form.aircraft,
-      area: form.area || form.notes || "", role: form.role, duration: dur,
-      day: night ? 0 : dur, night: night ? dur : 0, bvlos: bvlos ? dur : 0, vlos: bvlos ? 0 : dur,
-      ldgs: Number(form.ldgs) || 1, mode: "Manual", notes: form.notes,
-      logPath, logName, logSize,
-    }, ...prev]);
-    setAddOpen(false); setLogFile(null);
-    toast({ kind: "success", title: "Entry logged", msg: logName ? `${dur} min · log “${logName}” attached` : `${dur} min on ${form.aircraft}` });
+    // Import the parsed GPS track, then (opt-in) count the flight on the airframe.
+    const notes = [];
+    if (parsed) {
+      try { const st = await window.importTrackToEntry(sb, data.id, parsed, startedISO); notes.push(`track ${fmtDistLb(st?.distance_m != null ? Number(st.distance_m) : null)}`); }
+      catch (e) { toast({ kind: "warn", title: "Entry saved, track not imported", msg: e.message }); }
+    }
+    if (ac?.dbId && countOnAc) {
+      const { error: ce } = await sb.rpc("count_entry_on_aircraft", { p_entry: data.id, p_aircraft: ac.dbId });
+      if (ce) toast({ kind: "warn", title: "Not added to aircraft hours", msg: ce.message });
+      else notes.push(`+${(dur / 60).toFixed(1)} h on ${ac.id}`);
+    }
+    await window.__poRefresh?.();
+    setUploading(false);
+    setAddOpen(false); clearLog();
+    toast({ kind: "success", title: "Entry logged", msg: [`${dur} min`, ...notes, logName ? `log “${logName}” attached` : ""].filter(Boolean).join(" · ") });
   }
 
   return (
@@ -348,15 +397,17 @@ function LogbookView({ accent }) {
 
       {/* Add entry modal */}
       {addOpen && (
-        <Modal open onClose={closeAdd} title="Log flight entry" subtitle="Manual entry — e.g. a flight flown from another controller" icon="plus"
+        <Modal open onClose={closeAdd} title="Log flight entry" subtitle="Import a flight log to auto-fill, or enter the flight by hand" icon="plus" size="lg"
                footer={
                  <>
                    <button className="btn" onClick={closeAdd} disabled={uploading}>Cancel</button>
-                   <button className="btn btn-primary" onClick={addEntry} disabled={uploading}>
-                     {uploading ? <><span className="loading-spin"/> Uploading…</> : <><Icon name="check" size={14}/> Log entry</>}
+                   <button className="btn btn-primary" onClick={addEntry} disabled={uploading || parsing}>
+                     {uploading ? <><span className="loading-spin"/> Saving…</> : <><Icon name="check" size={14}/> Log entry</>}
                    </button>
                  </>
                }>
+          <LogImportCard logFile={logFile} parsed={parsed} parsing={parsing} parseErr={parseErr} busy={uploading}
+                         onPick={pickLog} onClear={clearLog}/>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <div className="field"><label className="field-label">Date</label><input className="input" type="date" value={form.date} onChange={e => setF("date", e.target.value)}/></div>
             <div className="field"><label className="field-label">Start time</label><input className="input" type="time" value={form.time} onChange={e => setF("time", e.target.value)}/></div>
@@ -378,33 +429,20 @@ function LogbookView({ accent }) {
             <div className="field"><label className="field-label">BVLOS (min)</label><input className="input" type="number" min="0" value={form.bvlos} onChange={e => setF("bvlos", e.target.value)}/></div>
             <div className="field"><label className="field-label">Landings</label><input className="input" type="number" min="0" value={form.ldgs} onChange={e => setF("ldgs", e.target.value)}/></div>
             <div className="field" style={{ gridColumn: "span 2" }}><label className="field-label">Notes</label><textarea className="input" rows="2" value={form.notes} onChange={e => setF("notes", e.target.value)} placeholder="Optional — conditions, anomalies, training focus…"/></div>
+            {(window.AIRCRAFT || []).some((a) => a.id === form.aircraft) && (
+              <label style={{ gridColumn: "span 2", display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12.5, lineHeight: 1.45 }}>
+                <input type="checkbox" checked={countOnAc} onChange={(e) => setCountOnAc(e.target.checked)} style={{ marginTop: 2 }}/>
+                <span>Add this flight to <b>{form.aircraft}</b>'s hours and flight count <span className="muted">— so maintenance schedules include it. Leave off if the aircraft's totals already cover it.</span></span>
+              </label>
+            )}
 
-            {/* Flight-log attachment (.bin from another controller) */}
-            <div className="field" style={{ gridColumn: "span 2" }}>
-              <label className="field-label">Flight log <span className="muted" style={{ fontWeight: 400 }}>· optional ({LOG_EXT.join(", ")}, max {LOG_MAX_MB} MB)</span></label>
-              {logFile ? (
-                <div className="row" style={{ gap: 8, alignItems: "center", border: "1px solid var(--border)", borderRadius: 8, padding: "8px 10px" }}>
-                  <Icon name="reports" size={14}/>
-                  <span className="mono" style={{ fontSize: 12, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{logFile.name}</span>
-                  <span className="muted" style={{ fontSize: 11.5 }}>{fmtSize(logFile.size)}</span>
-                  <button className="btn btn-sm" onClick={() => setLogFile(null)} disabled={uploading}><Icon name="close" size={12}/></button>
-                </div>
-              ) : (
-                <label className="btn" style={{ cursor: "pointer", display: "inline-flex" }}>
-                  <Icon name="upload" size={14}/> Choose log file
-                  <input type="file" accept={LOG_EXT.join(",")} style={{ display: "none" }}
-                         onChange={e => { const f = e.target.files?.[0]; if (f) setLogFile(f); e.target.value = ""; }}/>
-                </label>
-              )}
-              <div className="muted" style={{ fontSize: 11.5, marginTop: 5, lineHeight: 1.5 }}>
-                Attach the raw controller log for a flight that wasn't recorded live in Pilot Ops. Stored securely; downloadable later from this entry.
-              </div>
-            </div>
           </div>
         </Modal>
       )}
 
-      {trackEntry && <FlightTrackModal flightId={trackEntry.flightId} title={trackEntry.flightCode} subtitle={`${trackEntry.area || ""} · ${trackEntry.pilotName} · ${trackEntry.date}`} onClose={() => setTrackEntry(null)}/>}
+      {trackEntry && <FlightTrackModal flightId={trackEntry.trackOn === "flight" ? trackEntry.flightId : undefined} entryId={trackEntry.trackOn === "entry" ? trackEntry.id : undefined}
+                                       title={trackEntry.flightCode !== "—" ? trackEntry.flightCode : `${trackEntry.aircraft} · ${trackEntry.date}`}
+                                       subtitle={`${trackEntry.area || ""} · ${trackEntry.pilotName} · ${trackEntry.date}`} onClose={() => setTrackEntry(null)}/>}
 
       {/* Entry detail */}
       {entryDetail && (
@@ -428,6 +466,8 @@ function LogbookView({ accent }) {
               ["Max altitude", entryDetail.maxAltM != null ? `${Math.round(entryDetail.maxAltM)} m` : "—"],
               ["Max range from home", fmtDistLb(entryDetail.maxHomeM)],
               ["Track points", entryDetail.trackPoints || "—"],
+              ["Track source", entryDetail.trackSource || "—"],
+              ...(entryDetail.logMeta?.firmware || entryDetail.logMeta?.vehicle ? [["Autopilot", [entryDetail.logMeta.vehicle, entryDetail.logMeta.firmware].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(" · ")]] : []),
             ].map(([k, v]) => (
               <div key={k}>
                 <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" }}>{k}</div>
@@ -435,6 +475,11 @@ function LogbookView({ accent }) {
               </div>
             ))}
           </div>
+          <EntryLogActions entry={entryDetail} onChanged={async () => {
+            await window.__poRefresh?.();
+            const fresh = (window.LOGBOOK_ENTRIES || []).find((x) => x.id === entryDetail.id);
+            if (fresh) setEntryDetail(fresh);
+          }}/>
           {entryDetail.logPath && (
             <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
               <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 6 }}>Attached flight log</div>
@@ -448,6 +493,145 @@ function LogbookView({ accent }) {
           )}
         </Modal>
       )}
+    </div>
+  );
+}
+
+// ---- Flight-log import (migration 0044) ------------------------------------
+// Pick / drop a log → parsed in a worker → preview track + stats. The raw file
+// is still attached to the entry for the record.
+function LogImportCard({ logFile, parsed, parsing, parseErr, busy, onPick, onClear }) {
+  const [drag, setDrag] = lbUseState(false);
+  const pick = (f) => { if (f && !busy) onPick(f); };
+  const latlngs = lbUseMemo(() => (parsed?.points || []).map((p) => [p.lat, p.lng]), [parsed]);
+  const box = (style, color) => ({ border: `1px ${style} ${color}`, borderRadius: 10, padding: 14, marginBottom: 14 });
+
+  if (!logFile) {
+    return (
+      <div style={{ ...box("dashed", drag ? "var(--accent)" : "var(--border)"), textAlign: "center", background: drag ? "var(--accent-soft)" : "var(--bg-subtle)" }}
+           onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
+           onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files?.[0]); }}>
+        <Icon name="upload" size={20} style={{ color: "var(--text-3)" }}/>
+        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 6 }}>Import a flight log <span className="muted" style={{ fontWeight: 400 }}>· optional</span></div>
+        <div className="muted" style={{ fontSize: 12, margin: "4px 0 10px", lineHeight: 1.5 }}>
+          Drop a log here to fill in the date, time and duration, and import its GPS track.<br/>{LOG_HINT} · max {LOG_MAX_MB} MB
+        </div>
+        <label className="btn btn-sm" style={{ cursor: "pointer", display: "inline-flex" }}>
+          <Icon name="upload" size={12}/> Choose log file
+          <input type="file" accept={LOG_EXT.join(",")} style={{ display: "none" }} onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }}/>
+        </label>
+      </div>
+    );
+  }
+  return (
+    <div style={box("solid", "var(--border)")}>
+      <div className="row" style={{ gap: 8, alignItems: "center" }}>
+        <Icon name="reports" size={14}/>
+        <span className="mono" style={{ fontSize: 12, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{logFile.name}</span>
+        <span className="muted" style={{ fontSize: 11.5 }}>{fmtSize(logFile.size)}</span>
+        <button className="btn btn-sm" onClick={onClear} disabled={busy} title="Remove"><Icon name="close" size={12}/></button>
+      </div>
+      {parsing && <div className="muted" style={{ fontSize: 12.5, marginTop: 10 }}><span className="loading-spin"/> Reading log…</div>}
+      {parseErr && (
+        <div style={{ marginTop: 10, padding: "8px 10px", borderRadius: 8, fontSize: 12, lineHeight: 1.5, background: "color-mix(in oklab, var(--warning) 12%, transparent)", color: "var(--text)" }}>
+          <Icon name="warn" size={12} style={{ verticalAlign: "-2px", color: "var(--warning)" }}/> {parseErr}
+          <div className="muted" style={{ marginTop: 2 }}>You can still save the entry by hand — the file will be attached for the record.</div>
+        </div>
+      )}
+      {parsed && (
+        <div style={{ marginTop: 10 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", fontSize: 12, marginBottom: 8 }}>
+            <span className="badge" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>{parsed.format}</span>
+            {parsed.meta?.firmware && <span className="muted">{parsed.meta.firmware}</span>}
+            <span className="mono">{fmtDistLb(parsed.stats.distanceM)}</span>
+            <span className="mono">max {parsed.stats.maxAltM != null ? Math.round(parsed.stats.maxAltM) + " m" : "—"}</span>
+            <span className="mono">range {fmtDistLb(parsed.stats.maxHomeM)}</span>
+            <span className="mono">{Math.round(parsed.durationS / 60)} min</span>
+            <span className="muted mono">{parsed.points.length} pts</span>
+          </div>
+          {latlngs.length > 1 && (
+            <MapCanvas basemap="satellite" height={190} showLegend={false} fitMaxZoom={18} fitSig={"import:" + logFile.name + latlngs.length}
+                       flightPaths={[{ latlngs, color: "#f59e0b", dashed: false, weight: 3, fit: true }]}
+                       pins={[{ id: "home", lat: latlngs[0][0], lng: latlngs[0][1], color: "#16a34a", label: "Take-off" }]}/>
+          )}
+          {(parsed.warnings || []).map((w) => (
+            <div key={w} style={{ fontSize: 11.5, marginTop: 6, color: "var(--warning)" }}><Icon name="info" size={11} style={{ verticalAlign: "-1px" }}/> {w}</div>
+          ))}
+          <div className="muted" style={{ fontSize: 11.5, marginTop: 6 }}>Date, start time, duration and night time were filled from the log — check them below.</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Detail-view actions for manual entries: import a track from the attached log,
+// attach + import a new log, or add the flight to the aircraft's hours.
+function EntryLogActions({ entry, onChanged }) {
+  const toast = useToast();
+  const [busy, setBusy] = lbUseState("");
+  const me = window.__poUser || {};
+  const canEdit = entry.pilotId === me.id || !!me.isAdmin;
+  if (entry.flightId || !canEdit) return null;   // live flights: track + hours come from the mission itself
+  const ac = (window.AIRCRAFT || []).find((a) => a.id === entry.aircraft);
+  const sb = window.__supabase;
+  const startedISO = entry.startedAt || (entry.date ? new Date(`${entry.date}T12:00`).toISOString() : null);
+
+  async function importFrom(file) {
+    const parsed = await window.parseLogFile(file);
+    const st = await window.importTrackToEntry(sb, entry.id, parsed, startedISO);
+    toast({ kind: "success", title: "Track imported", msg: `${parsed.format} · ${fmtDistLb(st?.distance_m != null ? Number(st.distance_m) : null)} · ${st?.points} points` });
+  }
+  async function extract() {
+    setBusy("extract");
+    try {
+      const { data, error } = await sb.storage.from("media").createSignedUrl(entry.logPath, 600);
+      if (error || !data?.signedUrl) throw new Error(error?.message || "Could not fetch the attached log.");
+      const blob = await (await fetch(data.signedUrl)).blob();
+      await importFrom(new File([blob], entry.logName || "flight.log"));
+      await onChanged();
+    } catch (e) { toast({ kind: "warn", title: "Could not import the track", msg: e.message }); }
+    setBusy("");
+  }
+  async function attach(file) {
+    if (!file) return;
+    if (file.size > LOG_MAX_MB * 1e6) { toast({ kind: "warn", title: "File too large", msg: `Logs must be under ${LOG_MAX_MB} MB.` }); return; }
+    setBusy("attach");
+    try {
+      const path = `${entry.pilotId || me.id}/logs/${Date.now()}_${file.name.replace(/[^\w.\-]/g, "_")}`;
+      const up = await sb.storage.from("media").upload(path, file, { upsert: false, contentType: "application/octet-stream" });
+      if (up.error) throw new Error(up.error.message);
+      const { error } = await sb.from("logbook_entries").update({ log_path: path, log_name: file.name, log_size: file.size }).eq("id", entry.id);
+      if (error) { sb.storage.from("media").remove([path]).catch(() => {}); throw new Error(error.message); }
+      try { await importFrom(file); }
+      catch (e) { toast({ kind: "warn", title: "Log attached, track not imported", msg: e.message }); }
+      await onChanged();
+    } catch (e) { toast({ kind: "warn", title: "Could not attach the log", msg: e.message }); }
+    setBusy("");
+  }
+  async function countOnAircraft() {
+    if (!confirm(`Add ${entry.duration} min and 1 flight to ${ac.id}'s totals? Do this only if the aircraft's hours don't already include this flight.`)) return;
+    setBusy("count");
+    const { error } = await sb.rpc("count_entry_on_aircraft", { p_entry: entry.id, p_aircraft: ac.dbId });
+    if (error) toast({ kind: "warn", title: "Not added", msg: /ALREADY_COUNTED/.test(error.message) ? "Already counted on an aircraft." : error.message });
+    else { toast({ kind: "success", title: "Added to aircraft hours", msg: `+${(entry.duration / 60).toFixed(1)} h on ${ac.id}` }); await onChanged(); }
+    setBusy("");
+  }
+
+  const showExtract = entry.logPath && !entry.trackPoints;
+  const showAttach = !entry.logPath;
+  const showCount = ac && !entry.countedOnAircraft;
+  if (!showExtract && !showAttach && !showCount && !entry.countedOnAircraft) return null;
+  return (
+    <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--border)", display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+      {showExtract && <button className="btn btn-sm btn-primary" onClick={extract} disabled={!!busy}>{busy === "extract" ? <span className="loading-spin"/> : <Icon name="pin" size={12}/>} Import track from attached log</button>}
+      {showAttach && (
+        <label className="btn btn-sm" style={{ cursor: busy ? "default" : "pointer", display: "inline-flex", opacity: busy ? 0.6 : 1 }}>
+          {busy === "attach" ? <span className="loading-spin"/> : <Icon name="upload" size={12}/>} Attach & import a flight log
+          <input type="file" accept={LOG_EXT.join(",")} style={{ display: "none" }} disabled={!!busy} onChange={(e) => { attach(e.target.files?.[0]); e.target.value = ""; }}/>
+        </label>
+      )}
+      {showCount && <button className="btn btn-sm" onClick={countOnAircraft} disabled={!!busy}>{busy === "count" ? <span className="loading-spin"/> : <Icon name="wrench" size={12}/>} Add to {ac.id} hours</button>}
+      {entry.countedOnAircraft && <span className="muted" style={{ fontSize: 12 }}><Icon name="check" size={11}/> Counted in {(window.AIRCRAFT || []).find((a) => a.dbId === entry.aircraftDbId)?.id || "aircraft"} hours</span>}
     </div>
   );
 }

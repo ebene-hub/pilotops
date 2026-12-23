@@ -190,12 +190,13 @@ Applied in order under `supabase/migrations/`. Highlights:
 | 0040 | **seed_org_config → service_role** — the gateway calls `seed_org_config` when provisioning orgs/pilots via `/platform/*` |
 | 0041 | **org-scoped member RPCs** — `set_member_admin` / `set_member_roles` restricted to the caller's org (were cross-tenant; roles matched by name across all orgs). Also deletes existing cross-org `member_roles` links |
 | 0042 | **drone telemetry** — `flights.drone_lat/drone_lng/telemetry/telemetry_at`, written by the gateway from DJI FlightHub 2 while a flight is live (see §7.7) |
+| 0044 | **log import (phase 2)** — `flight_track.entry_id` (tracks on manual logbook entries), entry track/stat columns, shared `track_stats()` (rollup now uses it), `import_entry_track()` + `count_entry_on_aircraft()` RPCs (see §7.9) |
 | 0043 | **logbook & compliance phase 1** — `flight_track` + track trigger, completion rollup (flight stats, aircraft hours/`flight_count`, battery cycles via `flights.battery_ids`), maintenance rules + `maintenance_log` + `complete_maintenance()`, `currencies` document fields + pilot self-manage policy, deduped alerts (`notifications.dedupe_key`) + `run_compliance_alerts()` (see §7.8) |
 
 > **Pending live-DB migrations checklist.** These aren't obvious from the app code
 > (the policies/functions live only in the migration files). On any DB — especially a
 > fresh Supabase project — confirm **0033** (org isolation), **0034** (logbook attach),
-> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping), **0042** (drone telemetry), **0043** (logbook & compliance) have been applied.
+> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping), **0042** (drone telemetry), **0043** (logbook & compliance), **0044** (log import) have been applied.
 > `cloud-bootstrap.sql` bundles the base schema; the later migrations (0026+) must be
 > applied after if not included.
 
@@ -512,10 +513,43 @@ task-state / doc-bucket / battery-state. The gateway calls `run_compliance_alert
 (service_role only) on start + hourly: documents at 30 d, 7 d, expired; maintenance by
 date/hours/flights. Bell labels: `complianceNotif()` in `src/api/notif-read.js`.
 
-**Phase 2–4 (planned):** parse attached `.bin/.ulg/.tlog` + DJI CSV logs into tracks;
-planned missions + ops calendar; scored risk assessment; live weather/Kp + per-org
+**Phase 2:** shipped — see §7.9. **Phase 3–4 (planned):** planned missions + ops calendar; scored risk assessment; live weather/Kp + per-org
 no-fly zones; NCAA-style PDF logbooks. **Decision 2026-12-23:** Phase 3 ships **without**
 an admin approval step or supervisor sign-off for now.
+
+---
+
+## 7.9 Flight-log import — Phase 2 (0044)
+
+Flights flown outside Pilot Ops (another controller, older missions) get the same
+track / replay / stats as live FlightHub flights.
+
+**Parsing is in the browser** — `src/api/flightlog.js` (pure JS, also runs in Node),
+run in a Web Worker (`flightlog-worker.js`, wrapper `flightlog-client.js`). Formats:
+
+| Format | Source of position / time | Notes |
+|---|---|---|
+| ArduPilot `.bin` / text `.log` | `GPS` (instance 0, status ≥ 3); UTC from `GWk/GMS` | battery `BAT.RemPct`, firmware from `MSG` |
+| PX4 `.ulg` | `vehicle_gps_position` → `sensor_gps` → `vehicle_global_position`; UTC from `time_utc_usec` | battery `battery_status.remaining`, firmware from `ver_sw_release` |
+| MAVLink `.tlog` | `GLOBAL_POSITION_INT` (fallback `GPS_RAW_INT`) of the system with most fixes; tlog record time | battery `SYS_STATUS` |
+| DJI CSV (Airdata, PhantomHelp/FlightReader, Litchi…) | lat/lon/height columns by header alias; feet/mph/km/h converted | UTC `datetime(utc)` or local `CUSTOM.date`+`updateTime` |
+| GPX | `<trkpt>` + `<time>` | |
+| DJI `.txt` (native) | — | encrypted since app v13 → message asks for a CSV export |
+
+Tracks are thinned to ≤ 1 pt/s and ≤ 5,000 points; alt is made relative to take-off.
+Parsers were checked against pymavlink / pyulog on real sample logs (positions and
+start times match).
+
+**UI.** Logbook → *Log flight*: drop a log → preview map + stats, date / start time /
+duration / night auto-filled; the raw file is still attached. Option *Add this flight to
+<aircraft>'s hours* → `count_entry_on_aircraft()` (once per entry; never for auto-logged
+mission entries, which roll up on completion). Entry detail: *Import track from attached
+log* (older entries), *Attach & import a flight log*, *Add to <aircraft> hours*.
+Replay uses the same `FlightTrackModal` (`entryId` instead of `flightId`).
+
+**DB.** `import_entry_track(entry, points, source, meta, started_at)` — owner or org admin;
+replaces any previous track; clock-less logs are anchored on the entry's start time;
+stats via shared `track_stats()`.
 
 ---
 
@@ -582,6 +616,7 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 | Hand fresh `dist` to web team for pilothub | **`pilotops-dist-20261223.zip` ready** (built from `84efe9f`: everything above incl. Logbook & compliance Phase 1 — track replay, maintenance schedules, pilot documents, battery picker). Give with `DEPLOY-STATIC.md`. Backend (migration 0043 + gateway) is already live, so no separate DB step for pilothub. |
 | Live drone tracking & telemetry (DJI FlightHub 2) + CARTO basemaps — see §7.7 | **Shipped 2026-12-11.** Migration **0042** applied; gateway redeployed with DJI env; `VITE_CARTO_API_KEY` set in Vercel (Config) — maps verified working. **To do:** enter DJI SNs in the Aircraft registry; verify telemetry field mapping on the first live flight (check `dji device_state keys` in the gateway log); restrict the CARTO key by referrer. |
 | Logbook & compliance Phase 1 (0043) — see §7.8 | **Deployed 2026-12-23.** Migration **0043** applied to the live DB; `stream-gateway` redeployed (`84efe9f`, hourly `run_compliance_alerts` confirmed running); frontend live on vercel; pilothub pending the `20261223` dist handoff. **To verify on the first live FlightHub flight:** aircraft serial = drone SN, `flight_track` fills, the completed flight shows distance + track, selected batteries gain a cycle. |
+| Flight-log import Phase 2 (0044) — see §7.9 | **Deployed 2026-12-23.** Migration **0044** applied to the live DB; frontend pushed (vercel). No gateway change. **To do:** re-hand pilothub a fresh dist (the `20261223` zip predates Phase 2); try a real Airdata / PhantomHelp CSV and an ArduPilot text `.log` (tested only with synthetic CSVs / no text-log sample). |
 | `*.vercel.app` unreachable on some networks | Seen 2026-12-11 on a `105.117.x` network (Vercel edge IPs time out; site fine elsewhere). A custom domain (e.g. `ops.ggis.africa`) on Vercel would avoid it. |
 | Member ops & tenant hardening (2026-12-11) — see §4 | **Shipped.** Migrations **0040 + 0041** applied to live DB; gateway + Caddy redeployed on the stream server; frontend pushed (`92a4ca3`). |
 | **Rotate the Supabase `service_role` key** | **Overdue** — it was pasted in chat during a stream-server setup. Rotate in the dashboard, update the EC2 `.env`, restart `stream-gateway`. |
@@ -607,6 +642,8 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 - **Gateway:** `services/stream-gateway/index.mjs` — auth, recordings, all
   outbound email (`/send-invite`, `/auth-email-hook`, `/send-summary`, `/send-test-email`),
   and the DJI FlightHub 2 telemetry poller (`pollDjiTelemetry`, `normalizeDjiState`).
+- **Log import (0044):** `src/api/flightlog.js` (parsers), `src/api/flightlog-worker.js`,
+  `src/api/flightlog-client.js`; `LogImportCard` / `EntryLogActions` in `src/views/logbook.jsx`.
 - **Logbook & compliance (0043):** `src/views/flight-track.jsx` (track replay/GPX),
   `src/views/maintenance.jsx` (schedules, Mark done, history), `src/views/logbook.jsx`
   (documents card), `maintEval` in `src/store.jsx`, `complianceNotif` in `src/api/notif-read.js`.

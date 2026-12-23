@@ -311,9 +311,16 @@ export async function bootstrap() {
         area: l.notes || "", role: "PIC", duration: dur, day: l.night ? 0 : dur, night: l.night ? dur : 0,
         bvlos: l.bvlos ? dur : 0, vlos: l.bvlos ? 0 : dur, ldgs: 1, mode: l.conditions || "Auto", notes: l.notes,
         logPath: l.log_path || null, logName: l.log_name || null, logSize: l.log_size || null,
-        distanceM: flightStatsById[l.flight_id]?.distanceM ?? null, maxAltM: flightStatsById[l.flight_id]?.maxAltM ?? null,
-        maxHomeM: flightStatsById[l.flight_id]?.maxHomeM ?? null, trackPoints: flightStatsById[l.flight_id]?.trackPoints || 0,
-        time: flightStatsById[l.flight_id]?.startedAt ? new Date(flightStatsById[l.flight_id].startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
+        // Track stats: an imported log on the entry (0044) wins, else the live flight's (0043).
+        distanceM: l.track_points ? Number(l.distance_m) : (flightStatsById[l.flight_id]?.distanceM ?? null),
+        maxAltM: l.track_points ? (l.max_alt_m != null ? Number(l.max_alt_m) : null) : (flightStatsById[l.flight_id]?.maxAltM ?? null),
+        maxHomeM: l.track_points ? Number(l.max_home_m) : (flightStatsById[l.flight_id]?.maxHomeM ?? null),
+        trackPoints: l.track_points || flightStatsById[l.flight_id]?.trackPoints || 0,
+        trackOn: l.track_points ? "entry" : flightStatsById[l.flight_id]?.trackPoints ? "flight" : null,
+        trackSource: l.track_source || (flightStatsById[l.flight_id]?.trackPoints ? "DJI FlightHub 2 (live)" : null),
+        logMeta: l.log_meta || null, aircraftDbId: l.aircraft_id || null, countedOnAircraft: !!l.counted_on_aircraft,
+        startedAt: l.started_at || flightStatsById[l.flight_id]?.startedAt || null,
+        time: (l.started_at || flightStatsById[l.flight_id]?.startedAt) ? new Date(l.started_at || flightStatsById[l.flight_id].startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
       };
     }),
     CURRENCIES: currenciesRaw.map((c) => {
