@@ -78,6 +78,26 @@ function NotifyComposerView({ teamRoster, fieldConfig, onOpenStream }) {
 
   const update = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
+  // Batteries flown on this mission (0043): each gets +1 cycle when the flight
+  // completes. Defaults to the 2 highest-charge usable packs paired with the UAV.
+  const UNUSABLE_BAT = new Set(["retire", "grounded"]);
+  const batteriesFor = (uavId) => {
+    const ac = (window.AIRCRAFT || []).find(a => a.id === uavId);
+    return ac ? (window.BATTERIES || []).filter(b => b.aircraft === ac.dbId) : [];
+  };
+  const defaultBatteries = (uavId) => batteriesFor(uavId)
+    .filter(b => !UNUSABLE_BAT.has(b.status))
+    .sort((a, b) => (b.charge || 0) - (a.charge || 0))
+    .slice(0, 2).map(b => b.dbId);
+  const [batteryIds, setBatteryIds] = ncUseState(() => defaultBatteries(form.uav));
+  const uavBatteries = ncUseMemo(() => batteriesFor(form.uav), [form.uav]);
+  const firstUav = React.useRef(true);
+  ncUseEffect(() => {
+    if (firstUav.current) { firstUav.current = false; return; }
+    setBatteryIds(defaultBatteries(form.uav));
+  }, [form.uav]);
+  const toggleBattery = (id) => setBatteryIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]);
+
   // Pull fresh crew/flight data when this view opens so the busy-crew set and the
   // "you're already assigned" check reflect what just happened on other sessions.
   const [, setTick] = ncUseState(0);
@@ -132,6 +152,7 @@ function NotifyComposerView({ teamRoster, fieldConfig, onOpenStream }) {
       area: form.coverageArea, coverage_km: form.coverageSize, purpose: form.purpose,
       altitude: form.altitude, scheduled_at: scheduledAt, started_at: new Date().toISOString(),
       status: "live",
+      battery_ids: batteryIds.length ? batteryIds : null,
       launch_lat: loc?.lat ?? null, launch_lng: loc?.lng ?? null,
       cur_lat: loc?.lat ?? null, cur_lng: loc?.lng ?? null,
     }).select().single();
@@ -388,6 +409,32 @@ function NotifyComposerView({ teamRoster, fieldConfig, onOpenStream }) {
                   {UAVS.map(u => <option key={u.id} value={u.id}>{u.id} · {u.model} ({u.battery}% batt)</option>)}
                 </select>
               </Field>
+              {uavBatteries.length > 0 && (
+                <div style={{ gridColumn: "1 / -1" }}>
+                  <Field label="Batteries for this flight" hint="each logs +1 cycle when the mission ends">
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {uavBatteries.map(b => {
+                        const on = batteryIds.includes(b.dbId);
+                        const bad = UNUSABLE_BAT.has(b.status);
+                        const nearEol = b.maxCycles && b.cycles >= b.maxCycles * 0.9;
+                        return (
+                          <button type="button" key={b.dbId} onClick={() => toggleBattery(b.dbId)}
+                            title={`${b.cycles}/${b.maxCycles} cycles · ${b.health}% health · ${b.status}`}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 10px", borderRadius: 6, cursor: "pointer", fontSize: 12,
+                                     border: "1px solid " + (on ? "var(--accent)" : "var(--border)"), background: on ? "var(--accent-soft)" : "transparent",
+                                     color: bad ? "var(--danger)" : on ? "var(--accent)" : "var(--text-2)" }}>
+                            <Icon name={on ? "check" : "battery"} size={12}/>
+                            <span className="mono" style={{ fontWeight: 600 }}>{b.id}</span>
+                            <span className="mono" style={{ opacity: 0.8 }}>{b.charge}%</span>
+                            <span className="mono" style={{ opacity: 0.7, color: nearEol ? "var(--warning)" : undefined }}>{b.cycles}/{b.maxCycles}cyc</span>
+                            {bad && <span style={{ fontSize: 10.5, fontWeight: 600 }}>{b.status}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </Field>
+                </div>
+              )}
               <Field label="Scheduled date">
                 <input className="input mono" type="date" value={form.scheduledDate} onChange={e => update("scheduledDate", e.target.value)}/>
               </Field>

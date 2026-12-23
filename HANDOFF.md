@@ -1,6 +1,6 @@
 # Pilot Ops — Project Handoff
 
-_Last updated: 2026-12-11_
+_Last updated: 2026-12-23_
 
 This document is the single-page orientation for anyone taking over, operating, or
 reviewing **Pilot Ops** — the GGIS UAV operations platform. It covers what the system
@@ -147,6 +147,13 @@ The project has **95 commits**. Grouped by theme:
   `/platform/*` itself with a plain 200**, so platform-console calls through it never
   reached the gateway.
 
+**Logbook & compliance — Phase 1 (2026-12-23, migration 0043)** — DroneLogbook-style layer, see §7.8
+- Recorded **flight track** (from FlightHub 2 telemetry) with map replay, altitude profile, GPX export.
+- Flight stats on completion (distance, max altitude, max range); aircraft hours + flight count
+  and **battery cycles** roll up automatically; battery picker on Start mission.
+- **Maintenance schedules** by hours / flights / days, Mark done + service history.
+- **Pilot documents** (licence, medical, insurance…) with scans and expiry alerts.
+
 **Deployment tooling & docs**
 - Managed path: Supabase Cloud + static host.
 - `cloud-bootstrap.sql` one-shot Supabase Cloud setup.
@@ -183,11 +190,12 @@ Applied in order under `supabase/migrations/`. Highlights:
 | 0040 | **seed_org_config → service_role** — the gateway calls `seed_org_config` when provisioning orgs/pilots via `/platform/*` |
 | 0041 | **org-scoped member RPCs** — `set_member_admin` / `set_member_roles` restricted to the caller's org (were cross-tenant; roles matched by name across all orgs). Also deletes existing cross-org `member_roles` links |
 | 0042 | **drone telemetry** — `flights.drone_lat/drone_lng/telemetry/telemetry_at`, written by the gateway from DJI FlightHub 2 while a flight is live (see §7.7) |
+| 0043 | **logbook & compliance phase 1** — `flight_track` + track trigger, completion rollup (flight stats, aircraft hours/`flight_count`, battery cycles via `flights.battery_ids`), maintenance rules + `maintenance_log` + `complete_maintenance()`, `currencies` document fields + pilot self-manage policy, deduped alerts (`notifications.dedupe_key`) + `run_compliance_alerts()` (see §7.8) |
 
 > **Pending live-DB migrations checklist.** These aren't obvious from the app code
 > (the policies/functions live only in the migration files). On any DB — especially a
 > fresh Supabase project — confirm **0033** (org isolation), **0034** (logbook attach),
-> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping), **0042** (drone telemetry) have been applied.
+> **0035 + 0036 + 0037** (platform), **0038 + 0039** (device licensing), **0040 + 0041** (gateway seeding, member RPC scoping), **0042** (drone telemetry), **0043** (logbook & compliance) have been applied.
 > `cloud-bootstrap.sql` bundles the base schema; the later migrations (0026+) must be
 > applied after if not included.
 
@@ -464,6 +472,53 @@ bakes it from the local `.env`.
 
 ---
 
+## 7.8 Logbook & compliance — Phase 1 (0043)
+
+Inspired by DroneLogbook. Everything here runs off data Pilot Ops already collects.
+
+**Flight track.** Each time the gateway writes a FlightHub 2 fix onto a live flight
+(`telemetry_at` changes), trigger `trg_flight_track` appends a row to `flight_track`
+(lat/lng/alt/speed/heading/battery/home). Fixes at (0,0) are skipped. No FlightHub
+match (aircraft serial ≠ drone SN) → no track; the flight still logs normally.
+UI: logbook **Distance** column / entry detail → **View track & replay**
+(`src/views/flight-track.jsx`: map replay 1–32×, altitude profile, GPX export); also
+"Recent flights" in the Fleet aircraft detail.
+
+**Completion rollup** (`trg_flight_rollup`, BEFORE UPDATE when status → `completed`):
+- `flights.distance_m / max_alt_m / max_home_m / track_points` from the track (GPS jumps
+  > 40 m/s are dropped from the distance).
+- `aircraft.flight_hours += duration`, `aircraft.flight_count += 1`.
+- `batteries.cycles += 1` for each id in `flights.battery_ids` — chosen on **Start
+  mission** (defaults to the two highest-charge usable packs paired with the UAV).
+  Emergency launches don't pick batteries, so they don't add cycles.
+- Raises `maintenance_due` / `battery_cycles` (≥ 90% of rating) alerts.
+- Backfill on apply: `flight_count` from completed history; `flight_hours` only where it
+  was 0 (manually entered totals are never doubled).
+
+**Maintenance** (`src/views/maintenance.jsx`, Fleet → Maintenance tab, aircraft detail,
+Admin → Aircraft registry → Maintenance). One-off (due date) or recurring every N hours /
+N flights / N days (whichever first), counted from a "last done" baseline. States: OK →
+due soon (10% of interval, min 2 h / 1 flight / 7 d, capped at 25%) → overdue. JS
+`maintEval` (store.jsx) mirrors SQL `maint_eval` — change both together. **Mark done**
+→ `complete_maintenance()` logs to `maintenance_log` and resets the baseline (recurring)
+or closes the task (one-off). Write access: admins + `fleet.manage` (Maintenance Tech).
+
+**Pilot documents** (`currencies` + `title/doc_number/issued_on/file_path/file_name/notes`).
+Logbook → *Documents & currency*. Pilots manage their own (`currencies_own` policy);
+admins anyone's. Scans live in the `media` bucket under `<pilot>/docs/`.
+
+**Alerts.** All alerts are `notifications` rows with a `dedupe_key`, so each fires once per
+task-state / doc-bucket / battery-state. The gateway calls `run_compliance_alerts()`
+(service_role only) on start + hourly: documents at 30 d, 7 d, expired; maintenance by
+date/hours/flights. Bell labels: `complianceNotif()` in `src/api/notif-read.js`.
+
+**Phase 2–4 (planned):** parse attached `.bin/.ulg/.tlog` + DJI CSV logs into tracks;
+planned missions + ops calendar; scored risk assessment; live weather/Kp + per-org
+no-fly zones; NCAA-style PDF logbooks. **Decision 2026-12-23:** Phase 3 ships **without**
+an admin approval step or supervisor sign-off for now.
+
+---
+
 ## 8. Operating the system
 
 **Push a frontend change**
@@ -526,6 +581,7 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 | Role-scoped admin access (Maintenance Tech → Aircraft registry; Safety Officer → Emergency reviews / Incidents / Audit) — see §7 | **Shipped.** Requires **migration 0032** applied to the live DB (aircraft-write policy). |
 | Hand fresh `dist` to web team for pilothub | **`pilotops-dist-20261211.zip` ready** (rebuilt from `d48bc14`: everything above incl. device licensing, real member remove/status, real Last active, DJI telemetry + keyed CARTO basemaps). Give with `DEPLOY-STATIC.md`. Backend is shared, so no separate DB step for pilothub. |
 | Live drone tracking & telemetry (DJI FlightHub 2) + CARTO basemaps — see §7.7 | **Shipped 2026-12-11.** Migration **0042** applied; gateway redeployed with DJI env; `VITE_CARTO_API_KEY` set in Vercel (Config) — maps verified working. **To do:** enter DJI SNs in the Aircraft registry; verify telemetry field mapping on the first live flight (check `dji device_state keys` in the gateway log); restrict the CARTO key by referrer. |
+| Logbook & compliance Phase 1 (0043) — see §7.8 | **Built 2026-12-23, not yet deployed.** To ship: apply **migration 0043** in the SQL editor; redeploy `stream-gateway` (hourly `run_compliance_alerts`); push frontend. Then verify on the first live FlightHub flight that `flight_track` fills and the completed flight shows distance/track. |
 | `*.vercel.app` unreachable on some networks | Seen 2026-12-11 on a `105.117.x` network (Vercel edge IPs time out; site fine elsewhere). A custom domain (e.g. `ops.ggis.africa`) on Vercel would avoid it. |
 | Member ops & tenant hardening (2026-12-11) — see §4 | **Shipped.** Migrations **0040 + 0041** applied to live DB; gateway + Caddy redeployed on the stream server; frontend pushed (`92a4ca3`). |
 | **Rotate the Supabase `service_role` key** | **Overdue** — it was pasted in chat during a stream-server setup. Rotate in the dashboard, update the EC2 `.env`, restart `stream-gateway`. |
@@ -551,6 +607,9 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 - **Gateway:** `services/stream-gateway/index.mjs` — auth, recordings, all
   outbound email (`/send-invite`, `/auth-email-hook`, `/send-summary`, `/send-test-email`),
   and the DJI FlightHub 2 telemetry poller (`pollDjiTelemetry`, `normalizeDjiState`).
+- **Logbook & compliance (0043):** `src/views/flight-track.jsx` (track replay/GPX),
+  `src/views/maintenance.jsx` (schedules, Mark done, history), `src/views/logbook.jsx`
+  (documents card), `maintEval` in `src/store.jsx`, `complianceNotif` in `src/api/notif-read.js`.
 - **Live map/telemetry:** `src/api/live-flights.js` (realtime merge, staleness, map pins),
   `src/shared.jsx` (`MapCanvas`, `BASEMAPS`), `src/views/live-stream.jsx`.
 - **Infra:** `docker-compose.yml`, `deploy/stream-server/`, `docker/Caddyfile`,

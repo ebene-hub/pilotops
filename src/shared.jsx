@@ -397,7 +397,7 @@ function resolveColor(c) {
   return c || "#2563eb";
 }
 
-function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false, flightPaths = [], height = 380, showLegend = true, children, onBasemapChange, onPick }) {
+function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false, flightPaths = [], height = 380, showLegend = true, children, onBasemapChange, onPick, fitSig, fitMaxZoom = 14 }) {
   const elRef = useRef(null);
   const mapRef = useRef(null);
   const tileRef = useRef(null);
@@ -455,7 +455,9 @@ function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false
 
     (flightPaths || []).forEach(fp => {
       if (Array.isArray(fp.latlngs)) {
-        L.polyline(fp.latlngs, { color: resolveColor(fp.color || "var(--accent)"), weight: 2, dashArray: "6 4", opacity: 0.85 }).addTo(grp);
+        // fp.dashed === false → solid (recorded tracks); fp.fit → include in auto-fit.
+        L.polyline(fp.latlngs, { color: resolveColor(fp.color || "var(--accent)"), weight: fp.weight || 2, dashArray: fp.dashed === false ? null : "6 4", opacity: fp.opacity ?? 0.85 }).addTo(grp);
+        if (fp.fit) fp.latlngs.forEach(ll => bounds.push(ll));
       }
     });
 
@@ -482,10 +484,12 @@ function MapCanvas({ basemap = "dark", pins = [], hotspots = [], heatmap = false
 
     // Fit to the points — but only when the set actually changes, so ordinary
     // re-renders don't override the user's manual pan/zoom.
-    const sig = JSON.stringify(bounds);
+    // fitSig (optional) pins the fit to a caller-chosen key, e.g. so a moving
+    // replay marker doesn't re-zoom the map on every frame.
+    const sig = fitSig != null ? String(fitSig) : JSON.stringify(bounds);
     if (sig !== lastFitRef.current) {
       lastFitRef.current = sig;
-      if (bounds.length >= 2) map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
+      if (bounds.length >= 2) map.fitBounds(bounds, { padding: [40, 40], maxZoom: fitMaxZoom });
       else if (bounds.length === 1) map.setView(bounds[0], 13);
     }
   }, [pins, hotspots, heatmap, flightPaths]);

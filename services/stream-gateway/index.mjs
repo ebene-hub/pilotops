@@ -1095,8 +1095,21 @@ async function pollDjiTelemetry() {
   } finally { djiBusy = false; }
 }
 
+// ---- Compliance alerts (migration 0043) ------------------------------------
+// Date-driven in-app alerts: pilot documents expiring (30d / 7d / expired) and
+// maintenance due by date/hours/flights. Deduped in the DB, so hourly is safe.
+async function runComplianceAlerts() {
+  try {
+    const { data, error } = await admin.rpc("run_compliance_alerts");
+    if (error) log("compliance alerts failed", error.message);
+    else if (data) log("compliance alerts raised", data);
+  } catch (e) { log("compliance alerts error", e.message); }
+}
+
 app.listen(PORT, () => {
   log(`stream-gateway listening on :${PORT}`);
+  runComplianceAlerts();
+  setInterval(runComplianceAlerts, 60 * 60 * 1000); // hourly
   if (DJI_TOKEN) { log(`dji telemetry: polling ${DJI_API} every ${DJI_POLL_MS}ms`); setInterval(pollDjiTelemetry, DJI_POLL_MS); }
   setInterval(reconcile, POLL_MS);
   setInterval(scanRecordings, Math.max(POLL_MS, 15000));

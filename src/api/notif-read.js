@@ -36,3 +36,24 @@ export function clearAllNotifs() {
   set(CLEAR_KEY, now);
   set(READ_KEY, now);
 }
+
+// Compliance alerts raised by the DB (migration 0043): maintenance due/overdue,
+// battery cycle limits, pilot document expiry. Returns null for other types.
+export function complianceNotif(n) {
+  const p = n.payload || {};
+  if (n.type === "maintenance_due") {
+    const left = p.hours_left != null ? `${p.hours_left} h` : p.flights_left != null ? `${p.flights_left} flights` : p.days_left != null ? `${p.days_left} d` : "";
+    return { icon: "wrench", urgent: p.state === "overdue",
+      label: `Maintenance ${p.state === "overdue" ? "overdue" : "due soon"} · ${p.task || ""} · ${p.aircraft || ""}${p.state !== "overdue" && left ? ` (${left} left)` : ""}` };
+  }
+  if (n.type === "battery_cycles") {
+    return { icon: "battery", urgent: p.state === "eol",
+      label: `Battery ${p.battery || ""} ${p.state === "eol" ? "reached its cycle limit" : "nearing its cycle limit"} · ${p.cycles}/${p.rating}` };
+  }
+  if (n.type === "document_expiry") {
+    const who = p.pilot ? ` (${p.pilot})` : "";
+    return { icon: "doc", urgent: p.bucket === "expired",
+      label: p.bucket === "expired" ? `${p.document || "Document"}${who} has expired` : `${p.document || "Document"}${who} expires in ${p.days_left} days` };
+  }
+  return null;
+}

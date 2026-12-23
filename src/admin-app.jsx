@@ -1,6 +1,6 @@
 import React from "react";
 import { refresh } from "./store.jsx";
-import { visibleNotifs, unreadCount, isUnread, markAllRead, clearAllNotifs } from "./api/notif-read.js";
+import { visibleNotifs, unreadCount, isUnread, markAllRead, clearAllNotifs, complianceNotif } from "./api/notif-read.js";
 // Pilot Ops Admin — App shell. Standalone admin product, separate from pilot dashboard.
 const { useState: aaAppUseState, useEffect: aaAppUseEffect } = React;
 
@@ -245,6 +245,7 @@ function AdminThemeToggle() {
 }
 
 function aaNotifLabel(n) { const p = n.payload || {};
+  const cn = complianceNotif(n); if (cn) return cn.label;
   if (n.type === "mission_start") return `Mission started · ${p.flight || ""}`;
   if (n.type === "mission_end") return `Mission ended · ${p.flight || ""}`;
   if (n.type === "emergency") return `Emergency launch · ${p.flight || ""}`;
@@ -254,7 +255,7 @@ function aaNotifLabel(n) { const p = n.payload || {};
   if (n.type === "lockout") return `Pilot locked out · ${p.pilot || ""}`;
   return n.type; }
 function aaNotifRt(ts) { const d = Date.now() - new Date(ts).getTime(); if (d < 60000) return "just now"; if (d < 3600000) return Math.floor(d / 60000) + "m ago"; if (d < 86400000) return Math.floor(d / 3600000) + "h ago"; return Math.floor(d / 86400000) + "d ago"; }
-function aaNotifIcon(t) { return t === "lockout" ? "shield" : t === "emergency" || t === "incident" ? "warn" : t === "summary" || t === "invite" ? "mail" : "drone"; }
+function aaNotifIcon(t) { if (t === "maintenance_due") return "wrench"; if (t === "battery_cycles") return "battery"; if (t === "document_expiry") return "doc"; return t === "lockout" ? "shield" : t === "emergency" || t === "incident" ? "warn" : t === "summary" || t === "invite" ? "mail" : "drone"; }
 
 function AdminNotificationsBell() {
   const [open, setOpen] = aaAppUseState(false);
@@ -304,7 +305,7 @@ function AdminNotificationsBell() {
             {visible.length === 0 ? <div className="muted" style={{ padding: 20, textAlign: "center", fontSize: 12.5 }}>No notifications.</div>
               : visible.map((n, i) => { const ur = isUnread(n); return (
                 <div key={i} style={{ display: "flex", gap: 10, padding: "10px 14px", borderBottom: "1px solid var(--border)", background: ur ? "var(--accent-soft)" : "transparent" }}>
-                  <div style={{ width: 28, height: 28, borderRadius: 7, background: (n.type === "emergency" || n.type === "lockout") ? "color-mix(in oklab, var(--danger) 12%, transparent)" : "var(--surface)", border: "1px solid var(--border)", color: (n.type === "emergency" || n.type === "lockout") ? "var(--danger)" : "var(--accent)", display: "grid", placeItems: "center", flexShrink: 0 }}><Icon name={aaNotifIcon(n.type)} size={13}/></div>
+                  <div style={{ width: 28, height: 28, borderRadius: 7, background: (n.type === "emergency" || n.type === "lockout" || complianceNotif(n)?.urgent) ? "color-mix(in oklab, var(--danger) 12%, transparent)" : "var(--surface)", border: "1px solid var(--border)", color: (n.type === "emergency" || n.type === "lockout" || complianceNotif(n)?.urgent) ? "var(--danger)" : "var(--accent)", display: "grid", placeItems: "center", flexShrink: 0 }}><Icon name={aaNotifIcon(n.type)} size={13}/></div>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 12.5, color: "var(--text)", fontWeight: ur ? 600 : 400 }}>{aaNotifLabel(n)}</div>
                     <div className="muted mono" style={{ fontSize: 10.5, marginTop: 2 }}>{aaNotifRt(n.created_at)}</div>

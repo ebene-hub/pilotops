@@ -1,6 +1,6 @@
 import React from "react";
 import { supabase } from "./api/supabase.js";
-import { visibleNotifs, unreadCount, isUnread, markAllRead, clearAllNotifs } from "./api/notif-read.js";
+import { visibleNotifs, unreadCount, isUnread, markAllRead, clearAllNotifs, complianceNotif } from "./api/notif-read.js";
 // Pilot Ops — App shell: sidebar nav, topbar, tweaks, routing
 const { useState: appUseState, useEffect: appUseEffect, useMemo: appUseMemo } = React;
 
@@ -279,6 +279,7 @@ function useClickOutside(onClose) {
 const POPOVER = { position: "absolute", top: "calc(100% + 8px)", right: 0, background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)", borderRadius: 10, boxShadow: "0 10px 30px rgba(13,18,30,0.22)", zIndex: 1000, overflow: "hidden" };
 
 function notifLabel(n) { const p = n.payload || {};
+  const cn = complianceNotif(n); if (cn) return cn.label;
   if (n.type === "mission_start") return `Mission started · ${p.flight || ""}`;
   if (n.type === "mission_end") return `Mission ended · ${p.flight || ""}`;
   if (n.type === "emergency") return `Emergency launch · ${p.flight || ""}`;
@@ -288,7 +289,7 @@ function notifLabel(n) { const p = n.payload || {};
   if (n.type === "lockout") return `Pilot locked out · ${p.pilot || ""}`;
   return n.type; }
 function notifRelTime(ts) { const d = Date.now() - new Date(ts).getTime(); if (d < 60000) return "just now"; if (d < 3600000) return Math.floor(d / 60000) + "m ago"; if (d < 86400000) return Math.floor(d / 3600000) + "h ago"; return Math.floor(d / 86400000) + "d ago"; }
-function notifIcon(t) { return t === "emergency" || t === "incident" ? "warn" : t === "summary" ? "mail" : t === "invite" ? "mail" : "drone"; }
+function notifIcon(t) { if (t === "maintenance_due") return "wrench"; if (t === "battery_cycles") return "battery"; if (t === "document_expiry") return "doc"; return t === "emergency" || t === "incident" ? "warn" : t === "summary" ? "mail" : t === "invite" ? "mail" : "drone"; }
 
 function NotificationDropdown({ items, onMarkRead, onClear }) {
   const visible = visibleNotifs(items);
@@ -307,7 +308,7 @@ function NotificationDropdown({ items, onMarkRead, onClear }) {
         {visible.length === 0 ? <div className="muted" style={{ padding: 20, textAlign: "center", fontSize: 12.5 }}>No notifications.</div>
           : visible.map((n, i) => { const unread = isUnread(n); return (
             <div key={i} style={{ display: "flex", gap: 10, padding: "10px 14px", borderBottom: "1px solid var(--border)", background: unread ? "var(--accent-soft)" : "transparent" }}>
-              <div style={{ width: 28, height: 28, borderRadius: 7, background: n.type === "emergency" ? "color-mix(in oklab, var(--danger) 12%, transparent)" : "var(--surface)", border: "1px solid var(--border)", color: n.type === "emergency" ? "var(--danger)" : "var(--accent)", display: "grid", placeItems: "center", flexShrink: 0 }}><Icon name={notifIcon(n.type)} size={13}/></div>
+              <div style={{ width: 28, height: 28, borderRadius: 7, background: (n.type === "emergency" || complianceNotif(n)?.urgent) ? "color-mix(in oklab, var(--danger) 12%, transparent)" : "var(--surface)", border: "1px solid var(--border)", color: (n.type === "emergency" || complianceNotif(n)?.urgent) ? "var(--danger)" : "var(--accent)", display: "grid", placeItems: "center", flexShrink: 0 }}><Icon name={notifIcon(n.type)} size={13}/></div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 12.5, color: "var(--text)", fontWeight: unread ? 600 : 400 }}>{notifLabel(n)}</div>
                 <div className="muted mono" style={{ fontSize: 10.5, marginTop: 2 }}>{notifRelTime(n.created_at)}</div>

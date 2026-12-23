@@ -12,6 +12,7 @@ const ACHIEVEMENTS = [];
 // private `media` bucket; the entry row references it (migration 0034).
 const LOG_EXT = [".bin", ".log", ".tlog", ".ulg"]; // ArduPilot .bin/.log, MAVLink .tlog, PX4 .ulg
 const LOG_MAX_MB = 60;
+const fmtDistLb = (m) => (m == null ? "—" : m >= 1000 ? (m / 1000).toFixed(1) + " km" : Math.round(m) + " m");
 const fmtSize = (b) => (!b ? "" : b < 1e6 ? (b / 1e3).toFixed(0) + " KB" : (b / 1e6).toFixed(1) + " MB");
 
 async function downloadEntryLog(entry, toast) {
@@ -29,6 +30,7 @@ function LogbookView({ accent }) {
   const [entries, setEntries] = lbUseState(LOGBOOK_ENTRIES);
   const [addOpen, setAddOpen] = lbUseState(false);
   const [entryDetail, setEntryDetail] = lbUseState(null);
+  const [trackEntry, setTrackEntry] = lbUseState(null);
   const [form, setForm] = lbUseState(() => ({
     date: new Date().toISOString().slice(0, 10), time: "12:00",
     aircraft: (typeof UAVS !== "undefined" && UAVS[0]?.id) || "", role: "PIC",
@@ -110,8 +112,8 @@ function LogbookView({ accent }) {
   }, [scoped]);
 
   function exportCSV() {
-    const rows = [["Date", "Aircraft", "Model", "Area", "Role", "Duration (min)", "Night", "BVLOS"]];
-    for (const e of filtered) rows.push([e.date, e.aircraft, e.model, e.area, e.role, e.duration, e.night > 0 ? "yes" : "no", e.bvlos > 0 ? "yes" : "no"]);
+    const rows = [["Date", "Pilot", "Flight", "Aircraft", "Model", "Area", "Role", "Duration (min)", "Night", "BVLOS", "Distance (m)", "Max alt (m)", "Max range (m)"]];
+    for (const e of filtered) rows.push([e.date, e.pilotName, e.flightCode, e.aircraft, e.model, e.area, e.role, e.duration, e.night > 0 ? "yes" : "no", e.bvlos > 0 ? "yes" : "no", e.distanceM ?? "", e.maxAltM ?? "", e.maxHomeM ?? ""]);
     const csv = rows.map(r => r.map(c => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     const a = document.createElement("a"); a.href = url; a.download = `logbook-${new Date().toISOString().slice(0, 10)}.csv`;
@@ -192,40 +194,8 @@ function LogbookView({ accent }) {
         <KpiTile label="BVLOS hours"        value={totals.bvlos.toFixed(1)} unit="hr" trend="up" spark={Array(8).fill(totals.bvlos)} color="#7c3aed"/>
       </div>
 
-      {/* Currency / compliance */}
-      <div className="card" style={{ marginBottom: "var(--density-gap)" }}>
-        <div className="card-head">
-          <div className="card-title">Currency & compliance</div>
-          <div className="muted" style={{ fontSize: 12 }}>2 items need attention</div>
-        </div>
-        <div className="card-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12 }}>
-          {CURRENCIES.map(c => {
-            const tone = c.status === "valid" ? "var(--success)" : c.status === "warn" ? "var(--warning)" : "var(--danger)";
-            return (
-              <div key={c.id} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 14, background: "var(--surface)", display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                  <div style={{ width: 8, height: 8, borderRadius: 4, background: tone, marginTop: 5, flexShrink: 0 }}/>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" }}>{c.kind}</div>
-                    <div style={{ fontSize: 13, fontWeight: 600, marginTop: 2 }}>{c.label}</div>
-                  </div>
-                </div>
-                <div style={{ fontSize: 11.5, color: "var(--text-3)", lineHeight: 1.5 }}>{c.note}</div>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 4, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-                  <span className="mono" style={{ fontSize: 11.5, color: "var(--text-2)" }}>
-                    {c.expires !== "—" ? "Expires " + c.expires : "Rolling"}
-                  </span>
-                  {c.days > 0 && (
-                    <span style={{ fontSize: 11.5, fontWeight: 600, color: tone }}>
-                      {c.days < 30 ? `${c.days} days` : `${Math.round(c.days/30)} mo`}
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      {/* Pilot documents & currency (0043) */}
+      <PilotDocumentsCard pilotName={pilotSel}/>
 
       <div style={{ display: "grid", gridTemplateColumns: "1.55fr 1fr", gap: "var(--density-gap)", marginBottom: "var(--density-gap)" }}>
         {/* Monthly hours chart */}
@@ -332,6 +302,7 @@ function LogbookView({ accent }) {
                 <th style={{ textAlign: "right" }}>Night</th>
                 <th style={{ textAlign: "right" }}>BVLOS</th>
                 <th style={{ textAlign: "right" }}>Ldgs</th>
+                <th style={{ textAlign: "right" }}>Distance</th>
                 <th>Mode</th>
               </tr>
             </thead>
@@ -350,6 +321,11 @@ function LogbookView({ accent }) {
                   <td className="mono tabular muted" style={{ textAlign: "right" }}>{e.night > 0 ? e.night.toFixed(1) : "—"}</td>
                   <td className="mono tabular muted" style={{ textAlign: "right" }}>{e.bvlos > 0 ? e.bvlos.toFixed(1) : "—"}</td>
                   <td className="mono tabular muted" style={{ textAlign: "right" }}>{e.ldgs}</td>
+                  <td className="mono tabular" style={{ textAlign: "right", fontSize: 12 }}>
+                    {e.trackPoints > 0
+                      ? <button className="btn btn-sm" title="View recorded track" onClick={(ev) => { ev.stopPropagation(); setTrackEntry(e); }}><Icon name="pin" size={11}/> {fmtDistLb(e.distanceM)}</button>
+                      : <span className="muted">—</span>}
+                  </td>
                   <td style={{ fontSize: 12, color: "var(--text-2)" }}>{e.mode}</td>
                 </tr>
               ))}
@@ -362,6 +338,7 @@ function LogbookView({ accent }) {
                 <td className="mono tabular" style={{ textAlign: "right" }}>{filtered.reduce((s, e) => s + e.night, 0).toFixed(0)}m</td>
                 <td className="mono tabular" style={{ textAlign: "right" }}>{filtered.reduce((s, e) => s + e.bvlos, 0).toFixed(0)}m</td>
                 <td className="mono tabular" style={{ textAlign: "right" }}>{filtered.reduce((s, e) => s + e.ldgs, 0)}</td>
+                <td className="mono tabular" style={{ textAlign: "right" }}>{fmtDistLb(filtered.reduce((s, e) => s + (e.distanceM || 0), 0))}</td>
                 <td/>
               </tr>
             </tfoot>
@@ -427,14 +404,15 @@ function LogbookView({ accent }) {
         </Modal>
       )}
 
+      {trackEntry && <FlightTrackModal flightId={trackEntry.flightId} title={trackEntry.flightCode} subtitle={`${trackEntry.area || ""} · ${trackEntry.pilotName} · ${trackEntry.date}`} onClose={() => setTrackEntry(null)}/>}
+
       {/* Entry detail */}
       {entryDetail && (
         <Modal open onClose={() => setEntryDetail(null)} title={entryDetail.flightCode} subtitle={`${entryDetail.area || entryDetail.pilotName} · ${entryDetail.date}`} icon="reports"
                footer={<>
                  <button className="btn" onClick={() => setEntryDetail(null)}>Close</button>
                  {entryDetail.logPath && <button className="btn" onClick={() => downloadEntryLog(entryDetail, toast)}><Icon name="download" size={14}/> Download log</button>}
-                 <button className="btn"><Icon name="edit" size={14}/> Edit</button>
-                 <button className="btn btn-primary"><Icon name="reports" size={14}/> Open flight record</button>
+                 {entryDetail.trackPoints > 0 && <button className="btn btn-primary" onClick={() => setTrackEntry(entryDetail)}><Icon name="pin" size={14}/> View track & replay</button>}
                </>}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, fontSize: 13 }}>
             {[
@@ -445,7 +423,11 @@ function LogbookView({ accent }) {
               ["VLOS / BVLOS", `${entryDetail.vlos} / ${entryDetail.bvlos} min`],
               ["Landings", entryDetail.ldgs],
               ["Flight mode", entryDetail.mode],
-              ["Time", entryDetail.time],
+              ["Time", entryDetail.time || "—"],
+              ["Distance flown", fmtDistLb(entryDetail.distanceM)],
+              ["Max altitude", entryDetail.maxAltM != null ? `${Math.round(entryDetail.maxAltM)} m` : "—"],
+              ["Max range from home", fmtDistLb(entryDetail.maxHomeM)],
+              ["Track points", entryDetail.trackPoints || "—"],
             ].map(([k, v]) => (
               <div key={k}>
                 <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" }}>{k}</div>
@@ -467,6 +449,208 @@ function LogbookView({ accent }) {
         </Modal>
       )}
     </div>
+  );
+}
+
+// ---- Pilot documents & currency (migration 0043) ---------------------------
+// Licences, medicals, insurance… with expiry dates and an optional scan. Pilots
+// manage their own; admins manage anyone's. The gateway raises in-app alerts at
+// 30 days, 7 days and on expiry.
+const DOC_KINDS = [
+  "RPAS pilot licence (NCAA)", "Medical certificate", "Insurance", "Operator certificate (ROC)",
+  "Type rating / training", "Radio licence", "ID / security clearance", "Other",
+];
+const DOC_EXT = ".pdf,.jpg,.jpeg,.png,.webp";
+const DOC_MAX_MB = 15;
+
+function docTone(c) { return c.status === "valid" ? "var(--success)" : c.status === "warn" ? "var(--warning)" : "var(--danger)"; }
+
+async function openDocFile(c, toast) {
+  const { data, error } = await window.__supabase.storage.from("media").createSignedUrl(c.filePath, 600);
+  if (error || !data?.signedUrl) { toast({ kind: "warn", title: "Could not open file", msg: error?.message || "" }); return; }
+  window.open(data.signedUrl, "_blank", "noopener");
+}
+
+function PilotDocumentsCard({ pilotName }) {
+  window.usePoDataRefresh?.();
+  const toast = useToast();
+  const me = window.__poUser || {};
+  const isAdmin = !!me.isAdmin;
+  const roster = window.TEAM_ROSTER || [];
+  const all = window.CURRENCIES || [];
+  // Whose documents: the logbook's selected pilot, else me (admins see all on "All pilots").
+  const sel = pilotName && pilotName !== "all" ? roster.find((p) => p.name === pilotName) : null;
+  const showAll = !sel && pilotName === "all" && isAdmin;
+  const pilotId = sel?.id || me.id;
+  const docs = all.filter((c) => showAll || c.pilotId === pilotId)
+    .sort((a, b) => (a.days ?? 1e9) - (b.days ?? 1e9));
+  const attention = docs.filter((c) => c.status !== "valid").length;
+  const canEditFor = (pid) => isAdmin || pid === me.id;
+  const [editing, setEditing] = lbUseState(null);
+
+  return (
+    <div className="card" style={{ marginBottom: "var(--density-gap)" }}>
+      <div className="card-head">
+        <div className="card-title">Documents & currency {sel && sel.id !== me.id ? <span className="muted" style={{ fontWeight: 400 }}>· {sel.name}</span> : null}</div>
+        <div className="muted" style={{ fontSize: 12, marginLeft: 12, color: attention ? "var(--warning)" : undefined, fontWeight: attention ? 600 : 400 }}>
+          {docs.length === 0 ? "No documents on file" : attention ? `${attention} item${attention > 1 ? "s" : ""} need attention` : "All current"}
+        </div>
+        {canEditFor(pilotId) && (
+          <button className="btn btn-sm" style={{ marginLeft: "auto" }} onClick={() => setEditing({ _new: true, pilotId })}>
+            <Icon name="plus" size={12}/> Add document
+          </button>
+        )}
+      </div>
+      <div className="card-body" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12 }}>
+        {docs.length === 0 && (
+          <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.55 }}>
+            Add the pilot's RPAS licence, medical and insurance with their expiry dates. Pilot Ops will warn 30 days and 7 days before they lapse.
+          </div>
+        )}
+        {docs.map((c) => {
+          const tone = docTone(c);
+          return (
+            <div key={c.id} onClick={() => canEditFor(c.pilotId) && setEditing(c)}
+                 style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 14, background: "var(--surface)", display: "flex", flexDirection: "column", gap: 8, cursor: canEditFor(c.pilotId) ? "pointer" : "default" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                <div style={{ width: 8, height: 8, borderRadius: 4, background: tone, marginTop: 5, flexShrink: 0 }}/>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" }}>{c.kind}{showAll ? ` · ${c.pilotName}` : ""}</div>
+                  <div style={{ fontSize: 13, fontWeight: 600, marginTop: 2 }}>{c.label}</div>
+                </div>
+                {c.filePath && (
+                  <button className="btn btn-sm" title={c.fileName || "Open file"} onClick={(e) => { e.stopPropagation(); openDocFile(c, toast); }}><Icon name="paperclip" size={12}/></button>
+                )}
+              </div>
+              {c.note && <div style={{ fontSize: 11.5, color: "var(--text-3)", lineHeight: 1.5 }}>{c.note}</div>}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 4, paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+                <span className="mono" style={{ fontSize: 11.5, color: "var(--text-2)" }}>{c.expiresOn ? "Expires " + c.expiresOn : "No expiry"}</span>
+                {c.days != null && (
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: tone }}>
+                    {c.days < 0 ? "Expired" : c.days === 0 ? "Expires today" : c.days <= 60 ? `${c.days} day${c.days === 1 ? "" : "s"}` : `${Math.round(c.days / 30)} mo`}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {editing && <DocumentModal doc={editing} onClose={() => setEditing(null)}/>}
+    </div>
+  );
+}
+
+function DocumentModal({ doc, onClose }) {
+  const isNew = !!doc._new;
+  const toast = useToast();
+  const isAdmin = !!window.__poUser?.isAdmin;
+  const roster = window.TEAM_ROSTER || [];
+  const [f, setF] = lbUseState(() => ({
+    pilotId: doc.pilotId || window.__poUser?.id || "",
+    kind: doc.kind || DOC_KINDS[0], title: doc.title || "", docNumber: doc.docNumber || "",
+    issuedOn: doc.issuedOn || "", expiresOn: doc.expiresOn || "", notes: doc.notes || "",
+  }));
+  const [file, setFile] = lbUseState(null);
+  const [busy, setBusy] = lbUseState(false);
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+
+  async function save() {
+    const sb = window.__supabase;
+    if (!f.pilotId || !f.kind) { toast({ kind: "warn", title: "Missing details", msg: "Choose the pilot and document type." }); return; }
+    if (f.issuedOn && f.expiresOn && f.expiresOn < f.issuedOn) { toast({ kind: "warn", title: "Check the dates", msg: "Expiry is before the issue date." }); return; }
+    setBusy(true);
+    let filePath = doc.filePath || null, fileName = doc.fileName || null, uploaded = null;
+    if (file) {
+      if (file.size > DOC_MAX_MB * 1e6) { setBusy(false); toast({ kind: "warn", title: "File too large", msg: `Max ${DOC_MAX_MB} MB.` }); return; }
+      const safe = file.name.replace(/[^\w.\-]/g, "_");
+      const path = `${f.pilotId}/docs/${Date.now()}_${safe}`;
+      const up = await sb.storage.from("media").upload(path, file, { upsert: false, contentType: file.type || "application/octet-stream" });
+      if (up.error) { setBusy(false); toast({ kind: "warn", title: "Upload failed", msg: up.error.message }); return; }
+      uploaded = path; filePath = path; fileName = file.name;
+    }
+    const row = {
+      pilot_id: f.pilotId, type: f.kind, title: f.title.trim() || null, doc_number: f.docNumber.trim() || null,
+      issued_on: f.issuedOn || null, expires_at: f.expiresOn || null, notes: f.notes.trim() || null,
+      file_path: filePath, file_name: fileName, updated_at: new Date().toISOString(),
+    };
+    const { error } = isNew ? await sb.from("currencies").insert(row) : await sb.from("currencies").update(row).eq("id", doc.id);
+    setBusy(false);
+    if (error) {
+      if (uploaded) sb.storage.from("media").remove([uploaded]).catch(() => {});
+      toast({ kind: "warn", title: "Save failed", msg: error.message }); return;
+    }
+    // Replaced the scan → drop the old file.
+    if (uploaded && doc.filePath && doc.filePath !== uploaded) sb.storage.from("media").remove([doc.filePath]).catch(() => {});
+    toast({ kind: "success", title: isNew ? "Document added" : "Document updated", msg: f.title || f.kind });
+    await window.__poRefresh?.();
+    onClose();
+  }
+
+  async function remove() {
+    if (!confirm(`Delete “${doc.label}”? This can't be undone.`)) return;
+    const sb = window.__supabase;
+    setBusy(true);
+    const { error } = await sb.from("currencies").delete().eq("id", doc.id);
+    setBusy(false);
+    if (error) { toast({ kind: "warn", title: "Delete failed", msg: error.message }); return; }
+    if (doc.filePath) sb.storage.from("media").remove([doc.filePath]).catch(() => {});
+    toast({ kind: "success", title: "Document deleted", msg: doc.label });
+    await window.__poRefresh?.();
+    onClose();
+  }
+
+  return (
+    <Modal open onClose={() => !busy && onClose()} title={isNew ? "Add document" : "Edit document"} subtitle="Licence, medical, insurance or other credential" icon="doc"
+           footer={<>
+             {!isNew && <button className="btn" style={{ marginRight: "auto", color: "var(--danger)" }} onClick={remove} disabled={busy}><Icon name="trash" size={14}/> Delete</button>}
+             <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+             <button className="btn btn-primary" onClick={save} disabled={busy}>{busy ? <span className="loading-spin"/> : <Icon name="check" size={14}/>} Save</button>
+           </>}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        {isAdmin && (
+          <div className="field" style={{ gridColumn: "span 2" }}><label className="field-label">Pilot</label>
+            <select className="select" value={f.pilotId} onChange={(e) => set("pilotId", e.target.value)} disabled={!isNew}>
+              {roster.map((p) => <option key={p.id} value={p.id}>{p.name}{p.role ? ` · ${p.role}` : ""}</option>)}
+            </select>
+          </div>
+        )}
+        <div className="field"><label className="field-label">Type</label>
+          <select className="select" value={f.kind} onChange={(e) => set("kind", e.target.value)}>
+            {[...new Set([...DOC_KINDS, f.kind])].map((k) => <option key={k}>{k}</option>)}
+          </select>
+        </div>
+        <div className="field"><label className="field-label">Title <span className="muted" style={{ fontWeight: 400 }}>· optional</span></label>
+          <input className="input" value={f.title} onChange={(e) => set("title", e.target.value)} placeholder="e.g. NCAA RPA licence — Multirotor"/>
+        </div>
+        <div className="field"><label className="field-label">Document number</label>
+          <input className="input mono" value={f.docNumber} onChange={(e) => set("docNumber", e.target.value)}/>
+        </div>
+        <div className="field"><label className="field-label">Issued</label>
+          <input className="input mono" type="date" value={f.issuedOn} onChange={(e) => set("issuedOn", e.target.value)}/>
+        </div>
+        <div className="field"><label className="field-label">Expires <span className="muted" style={{ fontWeight: 400 }}>· leave empty if it doesn't</span></label>
+          <input className="input mono" type="date" value={f.expiresOn} onChange={(e) => set("expiresOn", e.target.value)}/>
+        </div>
+        <div className="field"><label className="field-label">Scan / copy <span className="muted" style={{ fontWeight: 400 }}>· PDF or image, max {DOC_MAX_MB} MB</span></label>
+          {file || doc.fileName ? (
+            <div className="row" style={{ gap: 8, alignItems: "center", border: "1px solid var(--border)", borderRadius: 8, padding: "6px 10px" }}>
+              <Icon name="paperclip" size={13}/>
+              <span className="mono" style={{ fontSize: 12, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{file ? file.name : doc.fileName}</span>
+              <label className="btn btn-sm" style={{ cursor: "pointer" }}>Replace
+                <input type="file" accept={DOC_EXT} style={{ display: "none" }} onChange={(e) => { const x = e.target.files?.[0]; if (x) setFile(x); e.target.value = ""; }}/>
+              </label>
+            </div>
+          ) : (
+            <label className="btn" style={{ cursor: "pointer", display: "inline-flex" }}><Icon name="upload" size={14}/> Choose file
+              <input type="file" accept={DOC_EXT} style={{ display: "none" }} onChange={(e) => { const x = e.target.files?.[0]; if (x) setFile(x); e.target.value = ""; }}/>
+            </label>
+          )}
+        </div>
+        <div className="field" style={{ gridColumn: "span 2" }}><label className="field-label">Notes</label>
+          <textarea className="input" rows="2" value={f.notes} onChange={(e) => set("notes", e.target.value)} placeholder="Optional — ratings, restrictions, issuing office…"/>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

@@ -29,6 +29,8 @@ import "./views/live-stream.jsx";
 import "./views/live-video.jsx";
 import "./views/multi-screen.jsx";
 import "./views/summary-email.jsx";
+import "./views/flight-track.jsx";
+import "./views/maintenance.jsx";
 import "./views/fleet.jsx";
 import "./views/logbook.jsx";
 import "./views/media-gallery.jsx";
@@ -279,6 +281,7 @@ async function start() {
   // Surface the user's real role(s) for the sidebar + role-based UI gating.
   window.__poUser.role = roles[0] || (prof?.is_admin ? "Admin" : "Member");
   window.__poUser.roles = roles;
+  window.__poUser.isAdmin = !!prof?.is_admin;
 
   // Org identity + permanent watch key (org_read RLS returns only our org).
   // Awaited so the org name is available when the shell first renders.

@@ -30,12 +30,14 @@ const BATTERY_STATUS_OPTIONS = [
 ];
 
 function FleetView() {
+  window.usePoDataRefresh?.(); // re-render after maintenance / store refresh
   const [tab, setTab] = flUseState("aircraft");
   const [search, setSearch] = flUseState("");
   const [acDetail, setAcDetail] = flUseState(null);
   // Batteries come from the DB (store global); updates write back to Supabase.
   const [batteries, setBatteries] = flUseState(() => BATTERIES);
   const [updatingBat, setUpdatingBat] = flUseState(null);
+  const [trackFlight, setTrackFlight] = flUseState(null);
   const toast = useToast();
 
   const fleetStats = flUseMemo(() => ({
@@ -44,11 +46,13 @@ function FleetView() {
     inFlight: AIRCRAFT.filter(a => a.status === "in-flight").length,
     grounded: AIRCRAFT.filter(a => a.status === "grounded" || a.status === "maintenance").length,
     totalHours: AIRCRAFT.reduce((s, a) => s + a.hours, 0),
-    avgHealth: batteries.reduce((s, b) => s + b.health, 0) / batteries.length,
+    avgHealth: batteries.length ? batteries.reduce((s, b) => s + b.health, 0) / batteries.length : 0,
     batteriesReady: batteries.filter(b => (b.status === "ready" || b.status === "charged") && b.charge > 80).length,
     batteriesRetire: batteries.filter(b => b.status === "retire").length,
-    mxOpen: MAINTENANCE.filter(m => m.status === "open" || m.status === "in-progress").length,
-  }), [batteries]);
+    mxOpen: MAINTENANCE.filter(m => m.state !== "done").length,
+    mxOverdue: MAINTENANCE.filter(m => m.state === "overdue").length,
+    mxSoon: MAINTENANCE.filter(m => m.state === "due_soon").length,
+  }), [batteries, MAINTENANCE]);
 
   return (
     <div className="main-content">
@@ -70,7 +74,7 @@ function FleetView() {
       {/* KPI strip */}
       <div className="grid-4" style={{ marginBottom: "var(--density-gap)" }}>
         <KpiTile label="Aircraft ready" value={fleetStats.ready} unit={`/ ${fleetStats.total}`} delta={`${fleetStats.inFlight} in flight`} trend="up" spark={[3,4,4,5,4,4,fleetStats.ready]} color="var(--success)"/>
-        <KpiTile label="Maintenance"    value={fleetStats.grounded}  unit="open" delta={fleetStats.grounded > 0 ? "1 overdue" : "All clear"} trend={fleetStats.grounded > 0 ? "down" : "up"} spark={[1,1,2,2,1,2,2]} color="var(--warning)"/>
+        <KpiTile label="Maintenance due" value={fleetStats.mxOverdue + fleetStats.mxSoon} unit={`/ ${fleetStats.mxOpen} open`} delta={fleetStats.mxOverdue > 0 ? `${fleetStats.mxOverdue} overdue` : fleetStats.mxSoon > 0 ? `${fleetStats.mxSoon} due soon` : "All clear"} trend={fleetStats.mxOverdue + fleetStats.mxSoon > 0 ? "down" : "up"} spark={Array(7).fill(fleetStats.mxOverdue + fleetStats.mxSoon)} color="var(--warning)"/>
         <KpiTile label="Avg battery health" value={fleetStats.avgHealth.toFixed(0)} unit="%" delta="-2% MoM" trend="down" spark={[91,90,90,89,88,87,87]} color="#7c3aed"/>
         <KpiTile label="Batteries ready" value={fleetStats.batteriesReady} unit={`/ ${BATTERIES.length}`} delta={`${fleetStats.batteriesRetire} retire soon`} trend="down" spark={[10,9,9,8,8,8,fleetStats.batteriesReady]} color="var(--accent)"/>
       </div>
@@ -82,7 +86,7 @@ function FleetView() {
             {[
               { k: "aircraft",    l: "Aircraft",    ic: "drone",   c: AIRCRAFT.length },
               { k: "batteries",   l: "Batteries",   ic: "battery", c: batteries.length },
-              { k: "maintenance", l: "Maintenance", ic: "wrench",  c: MAINTENANCE.length },
+              { k: "maintenance", l: "Maintenance", ic: "wrench",  c: fleetStats.mxOpen },
             ].map(o => (
               <button key={o.k} onClick={() => setTab(o.k)}
                 style={{
@@ -156,9 +160,17 @@ function FleetView() {
                     <Stat label="Total hours" value={a.hours.toFixed(0)} unit="hr"/>
                     <Stat label="Flights" value={a.flights}/>
                     <Stat label="Payload" value={a.payload} small/>
-                    <Stat label="Next service"
-                          value={a.serviceIn < 0 ? `${Math.abs(a.serviceIn)}d over` : a.serviceIn === 0 ? "—" : `${a.serviceIn}d`}
-                          tone={a.serviceIn < 0 ? "danger" : a.serviceIn < 14 ? "warn" : null}/>
+                    {(() => {
+                      // Most urgent open maintenance task on this airframe (0043).
+                      const rank = { overdue: 0, due_soon: 1, ok: 2 };
+                      const next = MAINTENANCE.filter(m => m.aircraftDbId === a.dbId && m.state !== "done")
+                        .sort((x, y) => rank[x.state] - rank[y.state] || (x.hoursLeft ?? x.flightsLeft ?? x.daysLeft ?? 1e9) - (y.hoursLeft ?? y.flightsLeft ?? y.daysLeft ?? 1e9))[0];
+                      const v = !next ? "—" : next.hoursLeft != null ? (next.hoursLeft <= 0 ? `${Math.abs(next.hoursLeft)}h over` : `${next.hoursLeft}h`)
+                        : next.flightsLeft != null ? (next.flightsLeft <= 0 ? `${Math.abs(next.flightsLeft)} flt over` : `${next.flightsLeft} flt`)
+                        : next.daysLeft != null ? (next.daysLeft < 0 ? `${Math.abs(next.daysLeft)}d over` : `${next.daysLeft}d`) : "—";
+                      return <Stat label={next ? `Next: ${next.type}` : "Next service"} value={v} small={!!next}
+                                   tone={next?.state === "overdue" ? "danger" : next?.state === "due_soon" ? "warn" : null}/>;
+                    })()}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingTop: 8, borderTop: "1px solid var(--border)", fontSize: 11.5, color: "var(--text-3)" }}>
                     <span><Icon name="pin" size={11} style={{ verticalAlign: "-1px" }}/> {a.location}</span>
@@ -206,7 +218,7 @@ function FleetView() {
                         <div className="mono" style={{ fontWeight: 600, fontSize: 12.5 }}>{b.id}</div>
                         {b.alert && <div style={{ fontSize: 10.5, color: "var(--warning)", marginTop: 2 }}>⚠ {b.alert}</div>}
                       </td>
-                      <td className="mono" style={{ fontSize: 12 }}>{b.aircraft || <span className="muted">unassigned</span>}</td>
+                      <td className="mono" style={{ fontSize: 12 }}>{b.aircraft ? ((AIRCRAFT.find(a => a.dbId === b.aircraft) || {}).id || "—") : <span className="muted">unassigned</span>}</td>
                       <td>
                         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                           <div style={{ flex: 1, height: 5, background: "var(--bg-muted)", borderRadius: 3, overflow: "hidden" }}>
@@ -247,51 +259,10 @@ function FleetView() {
           </>
         )}
 
-        {tab === "maintenance" && (
-          <div style={{ overflowX: "auto" }}>
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Task ID</th>
-                  <th>Asset</th>
-                  <th>Type</th>
-                  <th>Priority</th>
-                  <th>Due</th>
-                  <th>Assignee</th>
-                  <th>Status</th>
-                  <th/>
-                </tr>
-              </thead>
-              <tbody>
-                {MAINTENANCE.filter(m => !search || (m.id + m.aircraft + m.type).toLowerCase().includes(search.toLowerCase())).map(m => {
-                  const pri = m.priority === "high" ? "var(--danger)" : m.priority === "medium" ? "var(--warning)" : "var(--text-3)";
-                  return (
-                    <tr key={m.id} className="clickable">
-                      <td className="mono" style={{ fontWeight: 600, fontSize: 12.5, color: "var(--accent)" }}>{m.id}</td>
-                      <td className="mono" style={{ fontSize: 12 }}>{m.aircraft}</td>
-                      <td style={{ fontSize: 12.5 }}>{m.type}</td>
-                      <td>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5, color: pri, fontWeight: 500, textTransform: "capitalize" }}>
-                          <span style={{ width: 6, height: 6, borderRadius: 3, background: pri }}/>
-                          {m.priority}
-                        </span>
-                      </td>
-                      <td style={{ fontSize: 12.5, color: m.due.includes("Overdue") ? "var(--danger)" : "var(--text-2)", fontWeight: m.due.includes("Overdue") ? 600 : 400 }}>{m.due}</td>
-                      <td style={{ fontSize: 12.5 }}>{m.assignee}</td>
-                      <td>
-                        <span className="badge" style={{ textTransform: "capitalize" }}>{m.status.replace("-", " ")}</span>
-                      </td>
-                      <td style={{ textAlign: "right" }}>
-                        <button className="btn btn-sm">Open</button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {tab === "maintenance" && <MaintenancePanel search={search}/>}
       </div>
+
+      {trackFlight && <FlightTrackModal flightId={trackFlight.dbId} title={trackFlight.id} subtitle={`${trackFlight.area} · ${trackFlight.pilot}`} onClose={() => setTrackFlight(null)}/>}
 
       {/* Battery update modal */}
       {updatingBat && (
@@ -321,21 +292,17 @@ function FleetView() {
         <Modal open onClose={() => setAcDetail(null)} title={`${acDetail.id} — ${acDetail.model}`} subtitle={acDetail.serial} icon="drone" size="lg"
                footer={<>
                  <button className="btn" onClick={() => setAcDetail(null)}>Close</button>
-                 <button className="btn"><Icon name="reports" size={14}/> Maintenance log</button>
-                 <button className="btn btn-primary"><Icon name="play" size={14}/> Assign to flight</button>
                </>}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
             {[
-              ["Status", STATUS_TONES[acDetail.status].label],
+              ["Status", (STATUS_TONES[acDetail.status] || { label: acDetail.status || "—" }).label],
               ["Location", acDetail.location],
               ["Assigned to", acDetail.assignedPilot],
               ["Payload", acDetail.payload],
               ["Total flight hours", `${acDetail.hours.toFixed(1)} hr`],
               ["Total flights", acDetail.flights],
-              ["Total cycles", acDetail.cycles],
               ["Battery", `${acDetail.battery}%`],
-              ["Last service", acDetail.lastService],
-              ["Next service", acDetail.nextService],
+              ["In service since", acDetail.inService || "—"],
             ].map(([k, v]) => (
               <div key={k}>
                 <div style={{ fontSize: 11, color: "var(--text-3)", textTransform: "uppercase", letterSpacing: "0.05em" }}>{k}</div>
@@ -345,7 +312,7 @@ function FleetView() {
           </div>
           <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
             <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>Batteries paired with this airframe</div>
-            {batteries.filter(b => b.aircraft === acDetail.id).map(b => (              <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+            {batteries.filter(b => b.aircraft === acDetail.dbId).map(b => (              <div key={b.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
                 <Icon name="battery" size={16} style={{ color: "var(--text-3)" }}/>
                 <div className="mono" style={{ fontSize: 12.5, fontWeight: 500, minWidth: 110 }}>{b.id}</div>
                 <div style={{ flex: 1, height: 5, background: "var(--bg-muted)", borderRadius: 3 }}>
@@ -355,6 +322,23 @@ function FleetView() {
                 <div className="mono muted" style={{ fontSize: 11.5, minWidth: 80, textAlign: "right" }}>{b.cycles} cycles</div>
               </div>
             ))}
+          </div>
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>Maintenance</div>
+            <MaintenancePanel aircraftDbId={acDetail.dbId} compact/>
+          </div>
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>Recent flights</div>
+            {(RECENT_FLIGHTS || []).filter(f => f.uav?.id === acDetail.id).length === 0
+              ? <div className="muted" style={{ fontSize: 12.5 }}>No completed flights on this airframe yet.</div>
+              : (RECENT_FLIGHTS || []).filter(f => f.uav?.id === acDetail.id).map(f => (
+                <div key={f.dbId} style={{ display: "flex", alignItems: "center", gap: 12, padding: "7px 0", borderBottom: "1px solid var(--border)", fontSize: 12.5 }}>
+                  <span className="mono" style={{ fontWeight: 600, color: "var(--accent)", minWidth: 70 }}>{f.id}</span>
+                  <span style={{ flex: 1 }}>{f.area} <span className="muted">· {f.pilot} · {f.date}</span></span>
+                  <span className="mono muted">{f.duration}</span>
+                  {f.trackPoints > 0 && <button className="btn btn-sm" onClick={() => setTrackFlight(f)}><Icon name="pin" size={12}/> Track</button>}
+                </div>
+              ))}
           </div>
         </Modal>
       )}

@@ -30,6 +30,7 @@ const DRONE_MODELS = [
 ];
 
 function AdminAircraftView() {
+  window.usePoDataRefresh?.(); // re-render after maintenance / store refresh
   const toast = useToast();
   const sb = window.__supabase;
   const [tab, setTab] = aaUseState("aircraft");
@@ -106,7 +107,7 @@ function AdminAircraftView() {
       <div className="page-head">
         <div>
           <h1 className="page-title">Aircraft registry</h1>
-          <div className="page-sub">Register, edit, and retire airframes and batteries. {aircraftList.length} aircraft · {batteryList.length} batteries.</div>
+          <div className="page-sub">Register, edit, and retire airframes and batteries; schedule maintenance. {aircraftList.length} aircraft · {batteryList.length} batteries.</div>
         </div>
         <div className="page-actions">
           {tab === "aircraft" && (
@@ -127,6 +128,7 @@ function AdminAircraftView() {
           <div className="row" style={{ gap: 4 }}>
             <TabBtn k="aircraft" cur={tab} onClick={setTab} ic="drone" l="Aircraft" c={aircraftList.length}/>
             <TabBtn k="batteries" cur={tab} onClick={setTab} ic="battery" l="Batteries" c={batteryList.length}/>
+            <TabBtn k="maintenance" cur={tab} onClick={setTab} ic="wrench" l="Maintenance" c={(window.MAINTENANCE || []).filter(m => m.state !== "done").length}/>
           </div>
           <div className="search-input" style={{ marginLeft: "auto", width: 260, height: 32 }}>
             <Icon name="search" size={13}/>
@@ -192,6 +194,8 @@ function AdminAircraftView() {
             {filteredAc.length === 0 && <EmptyState onAdd={() => setEditingAc({ _new: true, id: nextId("UAV", aircraftList), model: "Skyhawk 6X", payload: "EO/IR", serial: "", location: "Hangar Alpha", assignedPilot: "—" })}/>}
           </div>
         )}
+
+        {tab === "maintenance" && <MaintenancePanel search={search}/>}
 
         {tab === "batteries" && (
           <div style={{ overflowX: "auto" }}>

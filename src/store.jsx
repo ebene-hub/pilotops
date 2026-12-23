@@ -48,7 +48,7 @@ function mapAircraft(a, batteries) {
     id: a.code || a.id, dbId: a.id, model: a.model, serial: a.serial, payload: a.payload,
     status: a.status, homeStation: a.home_station, primaryPilot: a.primary_pilot,
     inService: a.in_service, nextService: a.next_service, lastService: a.in_service, serviceIn,
-    hours: Number(a.flight_hours || 0), flights: 0, cycles: 0, location: "", assignedPilot: "—",
+    hours: Number(a.flight_hours || 0), flights: a.flight_count || 0, cycles: a.flight_count || 0, location: "", assignedPilot: "—",
     alert: serviceIn < 0 ? "Service overdue" : null,
     notes: a.notes, battery: charge, batteries: batt.map(mapBattery),
   };
@@ -81,15 +81,36 @@ function mapFlight(f, liveSet) {
     emergency: f.emergency, emergencyType: f.emergency_type, justification: f.justification,
     streamStatus: f.stream_status || "offline", streamStartedAt: f.stream_started_at || null,
     shareKey: f.share_key || null, ingestKey: f.ingest_key || null,
+    // Track stats (rolled up on completion — 0043) + batteries flown.
+    trackPoints: f.track_points || 0, distanceM: f.distance_m != null ? Number(f.distance_m) : null,
+    maxAltM: f.max_alt_m != null ? Number(f.max_alt_m) : null, maxHomeM: f.max_home_m != null ? Number(f.max_home_m) : null,
+    batteryIds: f.battery_ids || [], startedAt: f.started_at || null, endedAt: f.ended_at || null,
   };
 }
+
+// Maintenance due state — mirrors maint_eval() in migration 0043 so the UI and
+// the DB alerts agree. Hours/flight rules count from the last completion
+// baseline; a day rule is carried in `due`.
+export function maintEval(m, acHours, acFlights) {
+  const hl = m.intervalHours != null ? (m.lastDoneHours || 0) + m.intervalHours - (acHours || 0) : null;
+  const fl = m.intervalFlights != null ? (m.lastDoneFlights || 0) + m.intervalFlights - (acFlights || 0) : null;
+  const dl = m.dueDate ? Math.round((new Date(m.dueDate + "T00:00:00") - new Date(new Date().toDateString())) / 86400000) : null;
+  let state = "ok";
+  if (m.status === "done" || m.status === "cancelled") state = "done";
+  else if ((hl != null && hl <= 0) || (fl != null && fl <= 0) || (dl != null && dl < 0)) state = "overdue";
+  else if ((hl != null && hl <= Math.min(Math.max(2, m.intervalHours * 0.1), m.intervalHours * 0.25)) ||
+           (fl != null && fl <= Math.min(Math.max(1, Math.ceil(m.intervalFlights * 0.1)), Math.floor(m.intervalFlights * 0.25))) ||
+           (dl != null && dl <= Math.min(7, Math.max(1, Math.floor((m.intervalDays || 28) / 4))))) state = "due_soon";
+  return { state, hoursLeft: hl != null ? Math.round(hl * 10) / 10 : null, flightsLeft: fl, daysLeft: dl };
+}
+if (typeof window !== "undefined") window.maintEval = maintEval;
 
 // ---- the bootstrap --------------------------------------------------------
 export async function bootstrap() {
   const [
     profilesRaw, stations, aircraftRaw, batteriesRaw, maintenanceRaw, stakeholdersRaw,
     flightsRaw, incidentsRaw, reportsRaw, logbookRaw, currenciesRaw, mediaRaw,
-    sectorsRaw, coverageRaw, purposesRaw, fieldCfgRaw, rolesRaw,
+    sectorsRaw, coverageRaw, purposesRaw, fieldCfgRaw, rolesRaw, mxLogRaw,
   ] = await Promise.all([
     safe(supabase.from("profiles").select(`${PROFILE_COLS}, member_roles(roles(name))`), []),
     safe(supabase.from("stations").select("*").order("name"), []),
@@ -108,6 +129,7 @@ export async function bootstrap() {
     safe(supabase.from("purposes").select("*").order("sort"), []),
     safe(supabase.from("form_field_config").select("*"), []),
     safe(supabase.from("roles").select("*").order("name"), []),
+    safe(supabase.from("maintenance_log").select("*").order("done_at", { ascending: false }).limit(300), []),
   ]);
 
   // Crew rosters for currently-live flights (to prevent double-booking crew).
@@ -220,6 +242,41 @@ export async function bootstrap() {
     uav: fieldConfig.uav || { type: "dropdown", options: [] },
   };
 
+  // Per-flight track stats for the logbook (0043).
+  const flightStatsById = {};
+  flightsRaw.forEach((f) => {
+    flightStatsById[f.id] = {
+      distanceM: f.distance_m != null ? Number(f.distance_m) : null, maxAltM: f.max_alt_m != null ? Number(f.max_alt_m) : null,
+      maxHomeM: f.max_home_m != null ? Number(f.max_home_m) : null, trackPoints: f.track_points || 0, startedAt: f.started_at,
+    };
+  });
+
+  // Maintenance with live due state against the aircraft's hours / flights.
+  const aircraftByDbId = {};
+  aircraft.forEach((a) => { aircraftByDbId[a.dbId] = a; });
+  const maintenance = maintenanceRaw.map((m) => {
+    const ac = aircraftByDbId[m.aircraft_id];
+    const row = {
+      id: m.id, aircraftDbId: m.aircraft_id, aircraft: ac?.id || "—", aircraftModel: ac?.model || "",
+      type: m.type, dueDate: m.due || null, status: m.status || "scheduled", notes: m.notes || "",
+      priority: m.priority || "normal", assigneeId: m.assignee || null, assignee: pilotNameById[m.assignee] || "—",
+      intervalHours: m.interval_hours != null ? Number(m.interval_hours) : null,
+      intervalFlights: m.interval_flights ?? null, intervalDays: m.interval_days ?? null,
+      lastDoneAt: m.last_done_at || null, lastDoneHours: m.last_done_hours != null ? Number(m.last_done_hours) : null,
+      lastDoneFlights: m.last_done_flights ?? null, completedAt: m.completed_at || null,
+    };
+    return { ...row, ...maintEval(row, ac?.hours, ac?.flights) };
+  });
+  // Surface the worst open maintenance state on each airframe card.
+  aircraft.forEach((a) => {
+    const open = maintenance.filter((m) => m.aircraftDbId === a.dbId && m.state !== "done");
+    const over = open.filter((m) => m.state === "overdue");
+    const soon = open.filter((m) => m.state === "due_soon");
+    if (over.length) a.alert = `Maintenance overdue: ${over.map((m) => m.type).join(", ")}`;
+    else if (!a.alert && soon.length) a.alert = `Maintenance due soon: ${soon.map((m) => m.type).join(", ")}`;
+    a.mxOpen = open.length;
+  });
+
   const data = {
     SECTORS: sectors,
     PILOTS: pilots,
@@ -228,7 +285,13 @@ export async function bootstrap() {
     UAVS: aircraft.map((a) => ({ id: a.id, model: a.model, payload: a.payload, battery: a.battery ?? 100 })),
     AIRCRAFT: aircraft,
     BATTERIES: batteries,
-    MAINTENANCE: maintenanceRaw.map((m) => ({ id: m.id, aircraft: m.aircraft_id, type: m.type, due: m.due, status: m.status, priority: "—", assignee: "—", notes: m.notes })),
+    MAINTENANCE: maintenance,
+    MAINTENANCE_LOG: mxLogRaw.map((l) => ({
+      id: l.id, maintenanceId: l.maintenance_id, aircraftDbId: l.aircraft_id,
+      aircraft: aircraftByDbId[l.aircraft_id]?.id || "—", task: l.task, doneAt: l.done_at,
+      doneBy: pilotNameById[l.done_by] || "—", hoursAt: l.hours_at != null ? Number(l.hours_at) : null,
+      flightsAt: l.flights_at, notes: l.notes || "",
+    })),
     STAKEHOLDERS: stakeholdersRaw.map((s) => ({ id: s.id, name: s.name, email: s.email, role: s.role, notify: s.notify || [], avatar: s.avatar || colorFor(s.id) })),
     ACTIVE_FLIGHTS: activeFlights,
     RECENT_FLIGHTS: recentFlights,
@@ -244,16 +307,24 @@ export async function bootstrap() {
         flightCode: l.flight_id ? (flightCodeById[l.flight_id] || l.flight_id.slice(0, 8)) : "—",
         flightId: l.flight_id,
         pilotId: l.pilot_id, pilotName: pilotNameById[l.pilot_id] || "—",
-        date: l.date, time: "", aircraft: l.aircraft_type, model: l.aircraft_type,
+        date: l.date, aircraft: l.aircraft_type, model: l.aircraft_type,
         area: l.notes || "", role: "PIC", duration: dur, day: l.night ? 0 : dur, night: l.night ? dur : 0,
         bvlos: l.bvlos ? dur : 0, vlos: l.bvlos ? 0 : dur, ldgs: 1, mode: l.conditions || "Auto", notes: l.notes,
         logPath: l.log_path || null, logName: l.log_name || null, logSize: l.log_size || null,
+        distanceM: flightStatsById[l.flight_id]?.distanceM ?? null, maxAltM: flightStatsById[l.flight_id]?.maxAltM ?? null,
+        maxHomeM: flightStatsById[l.flight_id]?.maxHomeM ?? null, trackPoints: flightStatsById[l.flight_id]?.trackPoints || 0,
+        time: flightStatsById[l.flight_id]?.startedAt ? new Date(flightStatsById[l.flight_id].startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "",
       };
     }),
     CURRENCIES: currenciesRaw.map((c) => {
-      const days = c.expires_at ? Math.ceil((new Date(c.expires_at) - Date.now()) / 86400000) : 0;
-      return { id: c.id, label: c.type, expires: c.expires_at || "—", days, kind: c.type,
-        status: c.status || (days <= 0 ? "expired" : days < 30 ? "warn" : "valid"), note: "" };
+      // Whole days until expiry (matches the DB alert: expires_at - current_date).
+      const days = c.expires_at ? Math.round((new Date(c.expires_at + "T00:00:00") - new Date(new Date().toDateString())) / 86400000) : null;
+      return { id: c.id, pilotId: c.pilot_id, pilotName: pilotNameById[c.pilot_id] || "—",
+        label: c.title || c.type, kind: c.type, title: c.title || "", docNumber: c.doc_number || "",
+        issuedOn: c.issued_on || "", expiresOn: c.expires_at || "", expires: c.expires_at || "—", days,
+        filePath: c.file_path || null, fileName: c.file_name || null, notes: c.notes || "",
+        status: days == null ? "valid" : days < 0 ? "expired" : days <= 30 ? "warn" : "valid",
+        note: [c.doc_number ? "No. " + c.doc_number : "", c.issued_on ? "Issued " + c.issued_on : ""].filter(Boolean).join(" · ") };
     }),
     TEAM_ROSTER: profiles.map((p) => ({ id: p.id, shortId: p.shortId, name: p.name, role: p.role, roles: p.roles, initials: p.initials, color: p.color, license: p.license, email: p.email, hasCode: p.hasCode, status: p.status, hours: p.hours, kycStatus: p.kycStatus, phone: p.phone, dob: p.dob, govId: p.govId, licenseClass: p.licenseClass, licenseExpiry: p.licenseExpiry, jobTitle: p.jobTitle })),
     TEAM_ROLES: rolesRaw.map((r) => r.name),
@@ -296,3 +367,4 @@ export async function refresh() {
   window.dispatchEvent(new CustomEvent("po:data"));
   return data;
 }
+if (typeof window !== "undefined") window.__poRefresh = refresh;
