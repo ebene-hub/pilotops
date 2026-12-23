@@ -72,10 +72,10 @@ const TOTAL_ITEMS = FLAT_ITEMS.length;
 const CRITICAL_COUNT = FLAT_ITEMS.filter(i => i.critical).length;
 
 // Default checklist state — auto-items start as pass
+// Every item starts unanswered: the pilot marks each one (Pass / Fail / N/A),
+// even where a live reading is shown — nothing is pre-passed (2026-12-23).
 function defaultPreflightState() {
-  const init = {};
-  for (const item of FLAT_ITEMS) { if (item.auto) init[item.id] = "pass"; }
-  return init;
+  return {};
 }
 
 // Stats for any state map
