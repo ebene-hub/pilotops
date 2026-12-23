@@ -32,6 +32,7 @@ import "./views/summary-email.jsx";
 import "./api/flightlog-client.js";
 import "./api/planning.js";
 import "./views/mission-planner.jsx";
+import "./views/logbook-print.jsx";
 import "./views/flight-track.jsx";
 import "./views/maintenance.jsx";
 import "./views/fleet.jsx";

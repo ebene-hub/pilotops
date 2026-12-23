@@ -34,6 +34,7 @@ function FleetView() {
   const [tab, setTab] = flUseState("aircraft");
   const [search, setSearch] = flUseState("");
   const [acDetail, setAcDetail] = flUseState(null);
+  const [acPrint, setAcPrint] = flUseState(null);
   // Batteries come from the DB (store global); updates write back to Supabase.
   const [batteries, setBatteries] = flUseState(() => BATTERIES);
   const [updatingBat, setUpdatingBat] = flUseState(null);
@@ -288,9 +289,11 @@ function FleetView() {
       )}
 
       {/* Aircraft detail modal */}
+      {acPrint && <PrintAircraftLogbookModal aircraft={acPrint} onClose={() => setAcPrint(null)}/>}
       {acDetail && (
         <Modal open onClose={() => setAcDetail(null)} title={`${acDetail.id} — ${acDetail.model}`} subtitle={acDetail.serial} icon="drone" size="lg"
                footer={<>
+                 <button className="btn" style={{ marginRight: "auto" }} onClick={() => setAcPrint(acDetail)}><Icon name="reports" size={13}/> Aircraft logbook (PDF)</button>
                  <button className="btn" onClick={() => setAcDetail(null)}>Close</button>
                </>}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>

@@ -32,6 +32,7 @@ function LogbookView({ accent }) {
   const [search, setSearch] = lbUseState("");
   const [entries, setEntries] = lbUseState(LOGBOOK_ENTRIES);
   const [addOpen, setAddOpen] = lbUseState(false);
+  const [printOpen, setPrintOpen] = lbUseState(false);
   // Log flight has two paths so pilots aren't shown both at once:
   // null = choose · "upload" = import a flight log · "manual" = type it in.
   const [addMode, setAddMode] = lbUseState(null);
@@ -236,7 +237,7 @@ function LogbookView({ accent }) {
         </div>
         <div className="page-actions">
           <button className="btn" onClick={exportCSV}><Icon name="download" size={14}/> Export CSV</button>
-          <button className="btn"><Icon name="reports" size={14}/> Print logbook</button>
+          <button className="btn" onClick={() => setPrintOpen(true)}><Icon name="reports" size={14}/> Print logbook</button>
           <button className="btn btn-primary" onClick={() => { setAddMode(null); setAddOpen(true); }}><Icon name="plus" size={14}/> Log flight</button>
         </div>
       </div>
@@ -400,6 +401,9 @@ function LogbookView({ accent }) {
           </table>
         </div>
       </div>
+
+      {printOpen && <PrintPilotLogbookModal onClose={() => setPrintOpen(false)}
+                       defaultPilotId={(pilotSel !== "all" && entries.find((e) => e.pilotName === pilotSel)?.pilotId) || window.__poUser?.id}/>}
 
       {/* Add entry modal */}
       {addOpen && (

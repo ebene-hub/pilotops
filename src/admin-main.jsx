@@ -14,6 +14,7 @@ import "./tweaks-panel.jsx";
 import "./data.js";
 import "./shared.jsx";
 
+import "./views/logbook-print.jsx";
 import "./views/flight-track.jsx";
 import "./views/maintenance.jsx";
 import "./views/fleet.jsx";

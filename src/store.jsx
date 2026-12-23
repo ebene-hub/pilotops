@@ -281,6 +281,9 @@ export async function bootstrap() {
     a.mxOpen = open.length;
   });
 
+  const flightAcById = {};
+  flightsRaw.forEach((f) => { if (f.aircraft) flightAcById[f.id] = f.aircraft; });
+
   const data = {
     SECTORS: sectors,
     PILOTS: pilots,
@@ -324,7 +327,12 @@ export async function bootstrap() {
     MEDIA_LIBRARY: media,
     LOGBOOK_ENTRIES: logbookRaw.map((l) => {
       const dur = Number(l.duration_min || 0);
+      // Aircraft ID + type for the printed logbook: live flights store only the
+      // model on the entry; manual entries store the code (or free text).
+      const fAc = l.flight_id ? flightAcById[l.flight_id] : null;
+      const ac = (l.aircraft_id && aircraftByDbId[l.aircraft_id]) || (fAc && aircraftByDbId[fAc.id]) || aircraft.find((a) => a.id === l.aircraft_type) || null;
       return {
+        aircraftCode: ac?.id || fAc?.code || "", aircraftModel: ac?.model || fAc?.model || l.aircraft_type || "",
         id: l.id,
         flightCode: l.flight_id ? (flightCodeById[l.flight_id] || l.flight_id.slice(0, 8)) : "—",
         flightId: l.flight_id,

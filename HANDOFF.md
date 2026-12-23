@@ -514,8 +514,7 @@ task-state / doc-bucket / battery-state. The gateway calls `run_compliance_alert
 (service_role only) on start + hourly: documents at 30 d, 7 d, expired; maintenance by
 date/hours/flights. Bell labels: `complianceNotif()` in `src/api/notif-read.js`.
 
-**Phase 2:** shipped — see §7.9. **Phase 3:** built — see §7.10. **Phase 4 (planned):** NCAA-style PDF
-logbooks. **Decision 2026-12-23:** Phase 3 ships **without** an admin approval step or supervisor
+**Phase 2:** shipped — see §7.9. **Phase 3:** built — see §7.10. **Phase 4:** built — see §7.11. **Decision 2026-12-23:** Phase 3 ships **without** an admin approval step or supervisor
 sign-off for now.
 
 ---
@@ -585,6 +584,28 @@ New page **Operations → Mission planner** (`src/views/mission-planner.jsx`; lo
 - Permissions (RLS): any member can plan; the planner, the assigned pilot or an admin can edit,
   cancel or delete. Zones: everyone reads, admins write.
 
+## 7.11 Printable logbooks — Phase 4 (no migration)
+
+Client-side only: `src/api/logbook-pdf.js` builds standalone A4-landscape HTML and prints it from
+a hidden iframe (the browser's **Save as PDF**) — same approach as the post-flight summary; no
+PDF library, real searchable text. Dialogs in `src/views/logbook-print.jsx`.
+
+- **Pilot logbook** — Logbook → *Print logbook* (any pilot with entries; period: all / this year /
+  last 12 months / custom). Summary page: particulars (licence no. from the pilot's licence
+  document, else profile), period totals (total, PIC, day, night, VLOS, BVLOS, landings, distance,
+  last 90 days), time by aircraft type, documents with status. Flight record: chronological rows
+  (date, 24 h take-off, type, ID, role, area, time columns, landings, distance, max alt, remarks)
+  with **this page / brought forward / total to date** on every page (22 rows/page), and the
+  pilot's own certification + signature line at the end (no supervisor sign-off).
+- **Aircraft logbook** — Fleet → aircraft → *Aircraft logbook (PDF)*. Particulars, totals, open
+  maintenance (rule, remaining, status), batteries, maintenance history, and every flight on the
+  airframe — Pilot Ops missions (from `flights`) + logbook entries counted on it (0044) — with a
+  running **airframe total** that ends at the aircraft's recorded hours (column hidden if the
+  history doesn't reconcile, e.g. hours entered by hand above the logged flights).
+- Store: logbook entries now carry `aircraftCode` / `aircraftModel` (live flights only stored the
+  model on the entry).
+- Not an official NCAA form — a clean logbook layout with the fields a regulator asks for.
+
 ---
 
 ## 8. Operating the system
@@ -650,6 +671,7 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 | Hand fresh `dist` to web team for pilothub | **`pilotops-dist-20261223-planner.zip` ready** (built 2026-12-23 from `c368885` + the pre-flight checklist change: Logbook Phases 1–3 — track replay, maintenance, documents, flight-log import, mission planner / risk / weather / no-fly zones — and checklist items that start unanswered). Give with `DEPLOY-STATIC.md`. Backend (0043–0045 + gateway) is already live, so no separate DB step. ⚠ Superseded zips: `-logimport` (no Phase 3); the plain `pilotops-dist-20261223.zip` (Phase 1 only) was overwritten by this build and no longer exists. `build-dist.sh` names by date, so same-day rebuilds are renamed by hand. |
 | Live drone tracking & telemetry (DJI FlightHub 2) + CARTO basemaps — see §7.7 | **Shipped 2026-12-11.** Migration **0042** applied; gateway redeployed with DJI env; `VITE_CARTO_API_KEY` set in Vercel (Config) — maps verified working. **To do:** enter DJI SNs in the Aircraft registry; verify telemetry field mapping on the first live flight (check `dji device_state keys` in the gateway log); restrict the CARTO key by referrer. |
 | Logbook & compliance Phase 1 (0043) — see §7.8 | **Deployed 2026-12-23.** Migration **0043** applied to the live DB; `stream-gateway` redeployed (`84efe9f`, hourly `run_compliance_alerts` confirmed running); frontend live on vercel; pilothub pending the `20261223` dist handoff. **To verify on the first live FlightHub flight:** aircraft serial = drone SN, `flight_track` fills, the completed flight shows distance + track, selected batteries gain a cycle. |
+| Printable logbooks Phase 4 — see §7.11 | **Built 2026-12-23, not yet deployed.** Frontend only (no migration, no gateway). To ship: push, then re-hand pilothub a fresh dist. |
 | Mission planning Phase 3 (0045) — see §7.10 | **Deployed 2026-12-23.** Migration **0045** applied to the live DB; frontend pushed (vercel). No gateway rebuild needed (its hourly `run_compliance_alerts` call picks up the new reminder). Pilothub: `20261223-planner` dist ready (row above). Browser needs outbound access to `api.open-meteo.com` and `services.swpc.noaa.gov`. |
 | Flight-log import Phase 2 (0044) — see §7.9 | **Deployed 2026-12-23.** Migration **0044** applied to the live DB; frontend pushed (vercel). No gateway change. Pilothub: `20261223-logimport` dist ready (row above). **To do:** try a real Airdata / PhantomHelp CSV and an ArduPilot text `.log` (tested only with synthetic CSVs / no text-log sample). |
 | `*.vercel.app` unreachable on some networks | Seen 2026-12-11 on a `105.117.x` network (Vercel edge IPs time out; site fine elsewhere). A custom domain (e.g. `ops.ggis.africa`) on Vercel would avoid it. |
@@ -677,6 +699,8 @@ Git commits end with `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anth
 - **Gateway:** `services/stream-gateway/index.mjs` — auth, recordings, all
   outbound email (`/send-invite`, `/auth-email-hook`, `/send-summary`, `/send-test-email`),
   and the DJI FlightHub 2 telemetry poller (`pollDjiTelemetry`, `normalizeDjiState`).
+- **Printable logbooks (Phase 4):** `src/api/logbook-pdf.js` (HTML builders + `printHtml`),
+  `src/views/logbook-print.jsx` (`PrintPilotLogbookModal`, `PrintAircraftLogbookModal`).
 - **Mission planning (0045):** `src/api/planning.js` (forecast, Kp, zone geometry, risk),
   `src/views/mission-planner.jsx` (calendar, plan / detail / zone modals); `shapes` prop on
   `MapCanvas` (`src/shared.jsx`); plan link in `src/views/notify-composer.jsx`.
