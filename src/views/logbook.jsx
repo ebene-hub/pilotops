@@ -32,6 +32,9 @@ function LogbookView({ accent }) {
   const [search, setSearch] = lbUseState("");
   const [entries, setEntries] = lbUseState(LOGBOOK_ENTRIES);
   const [addOpen, setAddOpen] = lbUseState(false);
+  // Log flight has two paths so pilots aren't shown both at once:
+  // null = choose · "upload" = import a flight log · "manual" = type it in.
+  const [addMode, setAddMode] = lbUseState(null);
   const [entryDetail, setEntryDetail] = lbUseState(null);
   const [trackEntry, setTrackEntry] = lbUseState(null);
   const [form, setForm] = lbUseState(() => ({
@@ -49,7 +52,7 @@ function LogbookView({ accent }) {
   const toast = useToast();
   const setF = (k, v) => setForm((p) => ({ ...p, [k]: v }));
   const clearLog = () => { setLogFile(null); setParsed(null); setParseErr(""); setParsing(false); };
-  const closeAdd = () => { if (!uploading) { setAddOpen(false); clearLog(); } };
+  const closeAdd = () => { if (!uploading) { setAddOpen(false); setAddMode(null); clearLog(); } };
 
   // Keep the table in sync after store refreshes (imports, counts, edits).
   lbUseEffect(() => {
@@ -214,9 +217,12 @@ function LogbookView({ accent }) {
     }
     await window.__poRefresh?.();
     setUploading(false);
-    setAddOpen(false); clearLog();
+    setAddOpen(false); setAddMode(null); clearLog();
     toast({ kind: "success", title: "Entry logged", msg: [`${dur} min`, ...notes, logName ? `log “${logName}” attached` : ""].filter(Boolean).join(" · ") });
   }
+
+  // The form shows for manual entry, or once an uploaded log has been read.
+  const showForm = addMode === "manual" || (addMode === "upload" && !!parsed);
 
   return (
     <div className="main-content">
@@ -231,7 +237,7 @@ function LogbookView({ accent }) {
         <div className="page-actions">
           <button className="btn" onClick={exportCSV}><Icon name="download" size={14}/> Export CSV</button>
           <button className="btn"><Icon name="reports" size={14}/> Print logbook</button>
-          <button className="btn btn-primary" onClick={() => setAddOpen(true)}><Icon name="plus" size={14}/> Log flight</button>
+          <button className="btn btn-primary" onClick={() => { setAddMode(null); setAddOpen(true); }}><Icon name="plus" size={14}/> Log flight</button>
         </div>
       </div>
 
@@ -397,17 +403,54 @@ function LogbookView({ accent }) {
 
       {/* Add entry modal */}
       {addOpen && (
-        <Modal open onClose={closeAdd} title="Log flight entry" subtitle="Import a flight log to auto-fill, or enter the flight by hand" icon="plus" size="lg"
+        <Modal open onClose={closeAdd} size="lg" icon={addMode === "upload" ? "upload" : addMode === "manual" ? "edit" : "plus"}
+               title={addMode === "upload" ? "Upload a flight log" : addMode === "manual" ? "Log a flight manually" : "Log a flight"}
+               subtitle={addMode === "upload" ? "The log fills in the details and adds the GPS track" : addMode === "manual" ? "Type in the flight details" : "How do you want to add this flight?"}
                footer={
                  <>
+                   {addMode && <button className="btn" style={{ marginRight: "auto" }} onClick={() => { clearLog(); setAddMode(null); }} disabled={uploading}><Icon name="arrowLeft" size={14}/> Back</button>}
                    <button className="btn" onClick={closeAdd} disabled={uploading}>Cancel</button>
-                   <button className="btn btn-primary" onClick={addEntry} disabled={uploading || parsing}>
-                     {uploading ? <><span className="loading-spin"/> Saving…</> : <><Icon name="check" size={14}/> Log entry</>}
-                   </button>
+                   {showForm && (
+                     <button className="btn btn-primary" onClick={addEntry} disabled={uploading || parsing}>
+                       {uploading ? <><span className="loading-spin"/> Saving…</> : <><Icon name="check" size={14}/> Log entry</>}
+                     </button>
+                   )}
                  </>
                }>
-          <LogImportCard logFile={logFile} parsed={parsed} parsing={parsing} parseErr={parseErr} busy={uploading}
-                         onPick={pickLog} onClear={clearLog}/>
+          {!addMode && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+              {[
+                { k: "upload", ic: "upload", t: "Upload a flight log", d: "Recommended. Pick the log from the drone or controller. Date, time, duration and the GPS track are filled in for you.", f: LOG_HINT },
+                { k: "manual", ic: "edit", t: "Enter manually", d: "No log file? Type in the date, aircraft and duration yourself.", f: "You can attach a log to the entry later." },
+              ].map((o) => (
+                <button key={o.k} onClick={() => setAddMode(o.k)}
+                        style={{ textAlign: "left", cursor: "pointer", padding: 18, borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", display: "flex", flexDirection: "column", gap: 8 }}
+                        onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--accent)"; e.currentTarget.style.background = "var(--accent-soft)"; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--border)"; e.currentTarget.style.background = "var(--surface)"; }}>
+                  <span style={{ width: 36, height: 36, borderRadius: 9, display: "grid", placeItems: "center", background: "var(--accent-soft)", color: "var(--accent)" }}><Icon name={o.ic} size={18}/></span>
+                  <span style={{ fontSize: 14, fontWeight: 600 }}>{o.t}</span>
+                  <span style={{ fontSize: 12.5, lineHeight: 1.5, color: "var(--text-2)" }}>{o.d}</span>
+                  <span className="muted" style={{ fontSize: 11.5, lineHeight: 1.5 }}>{o.f}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {addMode === "upload" && (
+            <>
+              <LogImportCard logFile={logFile} parsed={parsed} parsing={parsing} parseErr={parseErr} busy={uploading}
+                             onPick={pickLog} onClear={clearLog}/>
+              {parseErr && (
+                <div style={{ marginTop: -4, marginBottom: 12, fontSize: 12.5 }}>
+                  <button className="btn btn-sm" onClick={() => { setParseErr(""); setAddMode("manual"); }}><Icon name="edit" size={12}/> Enter the details manually instead</button>
+                  <span className="muted" style={{ marginLeft: 8 }}>The file stays attached to the entry.</span>
+                </div>
+              )}
+            </>
+          )}
+          {addMode === "manual" && logFile && (
+            <div className="muted" style={{ fontSize: 12, marginBottom: 12 }}><Icon name="paperclip" size={11}/> {logFile.name} will be attached to this entry.</div>
+          )}
+          {showForm && (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
             <div className="field"><label className="field-label">Date</label><input className="input" type="date" value={form.date} onChange={e => setF("date", e.target.value)}/></div>
             <div className="field"><label className="field-label">Start time</label><input className="input" type="time" value={form.time} onChange={e => setF("time", e.target.value)}/></div>
@@ -437,6 +480,7 @@ function LogbookView({ accent }) {
             )}
 
           </div>
+          )}
         </Modal>
       )}
 
@@ -508,13 +552,13 @@ function LogImportCard({ logFile, parsed, parsing, parseErr, busy, onPick, onCle
 
   if (!logFile) {
     return (
-      <div style={{ ...box("dashed", drag ? "var(--accent)" : "var(--border)"), textAlign: "center", background: drag ? "var(--accent-soft)" : "var(--bg-subtle)" }}
+      <div style={{ ...box("dashed", drag ? "var(--accent)" : "var(--border)"), textAlign: "center", padding: "28px 14px", background: drag ? "var(--accent-soft)" : "var(--bg-subtle)" }}
            onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
            onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files?.[0]); }}>
         <Icon name="upload" size={20} style={{ color: "var(--text-3)" }}/>
-        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 6 }}>Import a flight log <span className="muted" style={{ fontWeight: 400 }}>· optional</span></div>
+        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 6 }}>Drop your flight log here</div>
         <div className="muted" style={{ fontSize: 12, margin: "4px 0 10px", lineHeight: 1.5 }}>
-          Drop a log here to fill in the date, time and duration, and import its GPS track.<br/>{LOG_HINT} · max {LOG_MAX_MB} MB
+          or choose the file — {LOG_HINT} · max {LOG_MAX_MB} MB.<br/>DJI app logs: export them to CSV first (airdata.com or phantomhelp.com/logviewer).
         </div>
         <label className="btn btn-sm" style={{ cursor: "pointer", display: "inline-flex" }}>
           <Icon name="upload" size={12}/> Choose log file
